@@ -30,4 +30,12 @@ class Observer(unittest.TestCase):
         f=self.frame();self.assertFalse(row.contract_ok(f,b'fooX.bar  baz\n','H'))
         f['document']='wrong';self.assertFalse(row.contract_ok(f,row.EXPECTED,'H'))
 
+    def test_general_end_target_and_unbound_control(self):
+        f=self.frame();f['caret']=[0,7]
+        saved=row.SEED[:7]+b'X'+row.SEED[7:]
+        self.assertTrue(row.contract_ok(f,saved,'H',target=7))
+        self.assertFalse(row.contract_ok(f,row.EXPECTED,'H',target=7))
+        f['messages']=['unbound: C-<f12>']
+        self.assertFalse(row.contract_ok(f,saved,'H',target=7))
+
 if __name__=='__main__':unittest.main()

@@ -34,20 +34,26 @@ def snapshot(vt,y,x):
     footer=vt.rows()[23]
     mode='H' if footer.startswith(' H·') else ('W' if footer.startswith(' W ') else ('L' if footer.startswith(' L ') else 'E-or-overlay'))
     return {'caret':[vt.y-y,vt.x-x],'mode':mode,'footer':footer.rstrip(),
+            'messages':[r.rstrip() for r in vt.rows()[-3:]],
             'document':''.join(c[0] for c in cells),
             'reverse_cells':[i for i,c in enumerate(cells) if 7 in c[1][2]],
             'styles':[c[1] for c in cells]}
 
 
-def contract_ok(after,saved,mode,control=None):
-    return (after['mode']==mode and after['caret']==[0,0] and
-            after['document']==SEED.decode().rstrip('\n') and saved==EXPECTED and
+def contract_ok(after,saved,mode,control=None,target=0):
+    expected=SEED[:target]+b'X'+SEED[target:]
+    return (after['mode']==mode and after['caret']==[0,target] and
+            not any('unbound' in s.lower() for s in after.get('messages',[])) and
+            after['document']==SEED.decode().rstrip('\n') and saved==expected and
             (control is None or after['styles']==control['styles']))
 
 
-def row(binary,runtime,out,mode,via):
+def row(binary,runtime,out,mode,via,command='move.unit.home_alt',wire=ALT_LEFT,target=0,bind=False):
     out.mkdir(parents=True,exist_ok=False)
     for name in ('home','config','state','cache','tmp'):(out/name).mkdir()
+    if bind:
+        cfg=out/'config/yew';cfg.mkdir()
+        (cfg/'init.fl').write_text('bind("W", "C-<f12>", "ed.'+command+'")\n'+'bind("H", "C-<f12>", "ed.'+command+'")\n')
     fixture=out/'fixture.txt';fixture.write_bytes(SEED)
     env={'PATH':'/usr/bin:/bin','HOME':str(out/'home'),'XDG_CONFIG_HOME':str(out/'config'),
          'XDG_STATE_HOME':str(out/'state'),'XDG_CACHE_HOME':str(out/'cache'),'TMPDIR':str(out/'tmp'),
@@ -81,8 +87,8 @@ def row(binary,runtime,out,mode,via):
                 raise Infra('initial document/caret/mode control differs: '+repr(before))
             if via=='prompt':
                 take('open-literal-prompt',b':')
-                take('accept-home-alt',b'move.unit.home_alt\r')
-            else:take('delivered-alt-left-control',ALT_LEFT)
+                take('accept-'+command,command.encode()+b'\r')
+            else:take('delivered-key-control',wire)
             after=snapshot(vt,y,x)
             # Cancel a refused prompt separately, then collapse the document
             # mode through Escape before inserting X. Do not hide its state.
@@ -94,9 +100,11 @@ def row(binary,runtime,out,mode,via):
             take('insert-X',b'iX')
             if not s.ex('w'):raise Infra('save prompt did not open')
             saved=fixture.read_bytes()
-            ok=contract_ok(after,saved,mode)
-            result={'mode':mode,'via':via,'before':before,'after':after,'collapsed':collapsed,
-                    'saved_hex':saved.hex(),'expected_hex':EXPECTED.hex(),'ok':ok}
+            ok=contract_ok(after,saved,mode,target=target)
+            expected=SEED[:target]+b'X'+SEED[target:]
+            result={'mode':mode,'via':via,'command':command,'key_binding':'scratch C-<f12>' if bind else 'shipped Alt+Left',
+                    'target':target,'before':before,'after':after,'collapsed':collapsed,
+                    'saved_hex':saved.hex(),'expected_hex':expected.hex(),'ok':ok}
         finally:
             if s is not None and not s.quit():raise Infra('editor did not quit/reap cleanly')
             (out/'frames.json').write_text(json.dumps(frames,indent=2)+'\n')
