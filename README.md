@@ -222,6 +222,16 @@ legacy behavior. Ctrl+V still uses the system clipboard.
 
 ## Keys
 
+**Unit motions from the prompt.** In W and H borrowing W, the ten
+`move.unit.next`, `prev`, `home`, `end`, their four `_alt` forms and
+`up_alt`/`down_alt` commands use the document's unit when accepted from `:`.
+The prompt closes and the original mode returns; H retains its anchor and
+extends the selection to the same endpoint as key delivery. This is an
+intentional improvement over the pinned C editor, which rejects these
+prompt invocations. Existing recording words are unchanged. Other prompt
+origins and direct E/F invocations retain their existing rules; plain
+`move.unit.up`/`down` are separate line motions.
+
 `A-?` (Alt and `?`; a kitty-protocol terminal reports the same keys as
 `A-S-/`, and both are bound) opens the keys help, `:ed.keys`: every
 mode's bindings in one list, each row the mode, the keys, the command

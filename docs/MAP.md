@@ -1259,6 +1259,16 @@ own. Any changed C golden is separately listed and pinned in
   PAX console acceptance is a separate follow-up for the next editor pin
   update, not established by a rendering of captured terminal bytes.
 
+- **Word-unit prompt origin** (`edit_cmds.lu`): the ten shared unit motions
+  use W or H(W)'s document origin when an ordinary command prompt accepts
+  them. Both unit lookup and H's anchor-preserving write-back use that local
+  invocation mode; actual E stays with the prompt until it closes. This is
+  an explicit difference from the pinned C editor's rejection. Direct key
+  paths, recording words, other origins and plain line up/down are unchanged.
+  Rows: `src/edit_unit_prompt_origin_test.lu`, true checked selectors and
+  `tests/alt-unit-prompt/matrix.py` through the full editing-row entry point.
+  The exact-command key controls are scratch bindings, not new defaults.
+
 - **Collapsed cursor additions** (`src/edit/cursor_add.lu`, `mouse.lu`,
   `pane_cmds.lu`): Ctrl+Alt+Up/Down and Alt-only left clicks add or promote
   collapsed carets in L/W/B/I. A vertical target becomes primary, so repeats

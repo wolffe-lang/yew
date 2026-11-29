@@ -5,6 +5,17 @@ The format follows Keep a Changelog; the port has no release yet.
 
 ## Unreleased
 
+### Accept the ten word-unit motions from the command prompt (2026-11-29)
+
+- In W and H borrowing W, the ten shared unit-motion commands accepted from
+  `:` use their document origin instead of E's unit. H keeps its anchor and
+  selection semantics while the prompt owner restores the mode. Key paths,
+  recording words, other origins and unrelated E/F dispatch are unchanged.
+- This is a deliberate difference from the pinned C editor, which leaves
+  these prompts open with a state error. Separate exact-command PTY rows
+  retain that reference observation and require the port's caret, returned
+  mode, selection and byte-exact saved witness to match key delivery.
+
 ### Keep dotted cursor commands compatible with C (2026-11-28)
 
 - The existing dotted add-above/below commands retain the previous primary
