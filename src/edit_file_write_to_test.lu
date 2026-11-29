@@ -1,0 +1,136 @@
+//! member: false
+//! Save-As metadata must never transplant a disk snapshot to another TextBuf.
+
+use edit
+use text
+use util
+
+const SEED: str = "foo.bar  baz\n"
+
+fn root_dir() -> str {
+    assert(util.mkdirs("target/save-as-unit", 448))
+    loop {
+        var suffix = ""
+        for r in os_random(8) { suffix = "{suffix}{r % 10}" }
+        let path = "target/save-as-unit/{suffix}"
+        fs_create_dir_mode(path, 448) else |e| match e {
+            exists => { continue },
+            _ => { assert(false, "fixture directory: {e}") },
+        }
+        return fs_realpath(path) else ""
+    }
+}
+
+fn cleanup(root: str) {
+    let names = fs_read_dir(root) else { return }
+    for name in names { fs_remove("{root}/{name}") else |_| {} }
+    fs_remove_dir(root) else { assert(false, "fixture cleanup") }
+}
+
+fn disk(path: str) -> str {
+    let bytes = fs_read_bytes(path) else { return "<missing>" }
+    str_from_utf8(bytes) else "<invalid>"
+}
+
+fn write(path: str, body: str) {
+    assert(text.file_write_atomic(path, body.bytes(), 384) == text.SAVE_OK)
+}
+
+fn open(mut ed: edit.Ed, path: str) -> int {
+    var cx = edit.cmdctx_new(ed.win, edit.SRC_TEST)
+    cx.has_sarg = true
+    cx.sarg = path
+    assert(edit.fc_buf_open(mut ed, cx) == edit.CMD_OK)
+    edit.ed_doc(ed)
+}
+
+fn fixture(root: str) -> edit.Ed {
+    let original = "{root}/original.txt"
+    write(original, SEED)
+    var ed = edit.ed_new_test(List[byte](), "")
+    ed.headless = true
+    let _ = open(mut ed, original)
+    ed
+}
+
+fn body(ed: edit.Ed, b: int) -> str {
+    str_from_utf8(text.textbuf_bytes(ed.bufs[b].ec.tb)) else "<invalid>"
+}
+
+fn owns(ed: edit.Ed, b: int) -> bool {
+    ed.bufs[b].ec.meta.disk_snapshot_valid &&
+        ed.bufs[b].ec.meta.disk_snapshot.active &&
+        ed.bufs[b].ec.meta.disk_snapshot.bid == ed.bufs[b].ec.tb.bid
+}
+
+fn run_case(n: int) {
+    let root = root_dir()
+    assert(root.len != 0)
+    defer cleanup(root)
+    var ed = fixture(root)
+    let b = edit.ed_doc(ed)
+    let original = "{root}/original.txt"
+    let target = "{root}/copy.txt"
+    assert(owns(ed, b))
+    let bid = ed.bufs[b].ec.tb.bid
+    if n == 0 {
+        // A replaced old baseline must not leak an extra backing reference.
+        let refs = ed.bufs[b].ec.tb.refs
+        for i in 0..3 {
+            let path = "{root}/copy-{i}.txt"
+            assert(edit.ed_file_write_to(mut ed, path, false) == edit.CMD_OK)
+            assert(owns(ed, b) && ed.bufs[b].ec.tb.bid == bid)
+            assert(ed.bufs[b].ec.tb.refs == refs, "old baseline reference leaked")
+            assert(disk(path) == SEED && disk(original) == SEED)
+        }
+    } else if n == 1 {
+        write(target, "old destination\n")
+        assert(edit.ed_file_write_to(mut ed, target, false) == edit.CMD_OK)
+        assert(owns(ed, b) && ed.bufs[b].ec.tb.bid == bid)
+        assert(disk(target) == SEED && disk(original) == SEED)
+    } else if n == 2 {
+        let old_path = ed.bufs[b].path
+        let refs = ed.bufs[b].ec.tb.refs
+        assert(edit.ed_file_write_to(mut ed, "{root}/missing/copy.txt", false) != edit.CMD_OK)
+        assert(owns(ed, b) && ed.bufs[b].ec.tb.bid == bid)
+        assert(ed.bufs[b].path == old_path && ed.bufs[b].ec.tb.refs == refs)
+        assert(body(ed, b) == SEED && disk(original) == SEED)
+        assert(edit.ed_file_save_win(mut ed, ed.win, false) == edit.CMD_OK)
+    } else if n == 3 {
+        let other = "{root}/other.txt"
+        write(other, "other\n")
+        let ob = open(mut ed, other)
+        text.textbuf_insert_str(mut ed.bufs[ob].ec.tb, 0 as text.ByteOff, "UNSAVED")
+        let other_bid = ed.bufs[ob].ec.tb.bid
+        let other_refs = ed.bufs[ob].ec.tb.refs
+        let _ = open(mut ed, original)
+        assert(edit.ed_file_write_to(mut ed, target, false) == edit.CMD_OK)
+        assert(owns(ed, b) && owns(ed, ob))
+        assert(ed.bufs[ob].ec.tb.bid == other_bid && ed.bufs[ob].ec.tb.refs == other_refs)
+        assert(body(ed, ob) == "UNSAVEDother\n" && disk(other) == "other\n")
+    } else if n == 4 {
+        assert(edit.ed_file_write_to(mut ed, target, false) == edit.CMD_OK)
+        assert(owns(ed, b) && ed.bufs[b].path == target)
+        text.textbuf_insert_str(mut ed.bufs[b].ec.tb, 0 as text.ByteOff, "LOCAL")
+        assert(text.file_save(mut ed.bufs[b].ec.tb, mut ed.bufs[b].ec.meta, target) == text.SAVE_OK)
+        assert(owns(ed, b) && disk(target) == "LOCAL{SEED}")
+        write(target, "EXTERNAL\n")
+        assert(
+            text.file_save(mut ed.bufs[b].ec.tb, mut ed.bufs[b].ec.meta, target) ==
+                text.SAVE_CHANGED_ON_DISK,
+        )
+        assert(owns(ed, b) && body(ed, b) == "LOCAL{SEED}" && disk(target) == "EXTERNAL\n")
+        assert(disk(original) == SEED)
+    }
+    print("save_as_owner_case_{n}: PASS")
+}
+
+pub fn main() {
+    let selected = env_get("YEW_SAVE_AS_OWNER_CASE") else ""
+    if selected.len != 0 {
+        let n = selected.to_int() else -1
+        if n >= 0 && n < 5 { run_case(n) }
+        return
+    }
+    for n in 0..5 { run_case(n) }
+}
