@@ -1,0 +1,15 @@
+# Save As regression tests
+
+These cases commit a destination name, then check that the editor is still running. A complete copy alone is not success: the original failure wrote the correct bytes and then exited.
+
+Run the nine cases with a matching runtime and a fresh output directory:
+
+```sh
+python3 -I tests/save-as/run.py --binary target/release/yew --runtime runtime --output target/save-as
+```
+
+The same command accepts the pinned C editor with `--tag c`. `tools/editing-row` runs this matrix by default and accepts its names through `--case`; `--list` includes them. Observer controls run with its normal `--selftest` or directly through `tests/save-as/test_observer.py`.
+
+Coverage includes clean and modified documents, macro export, another unsaved buffer, overwriting an existing destination, permission and missing-directory refusals, and external changes to the new file. The macro case preserves C's distinction between a bare write to the register and an explicit file export.
+
+The manifest describes operations. `--expect-plant` derives the six committing-name failures from those operations and requires an exact named set with the known snapshot-owner failure. It rejects missing, extra, duplicate, unrelated and infrastructure failures. Permission tests require an actually unwritable private directory; ineffective permissions are errors, not skips. Raw frames, bytes, buffer names, independent intent verdicts and child statuses remain in the output directory.
