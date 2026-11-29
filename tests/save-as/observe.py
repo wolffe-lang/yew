@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Real-key Save-As observations, kept separate from their semantic verdict."""
+from pathlib import Path
+import hashlib,importlib.util,json,os,re,runpy,sys,time,traceback
+from types import SimpleNamespace
+ROOT=Path(__file__).resolve().parents[2]
+QUIT=b'\x1b[15;5~'
+
+def require_recording(rows):assert 'recording @a' in rows[23] and 'REC' in rows[23],'named register did not start recording'
+
+def require_macro_buffer(rows):assert '*macro a*' in rows[0] and any('# yew-macro: 1' in line for line in rows),'not a macro source buffer'
+
+def direct_quit(s,sync):
+ """Use the injected explicit quit_force binding, never :w/:q or a rename."""
+ error=None
+ try:
+  if s.alive():s.send(b'\x1b');s.send(QUIT)
+  end=time.monotonic()+3
+  while s.alive() and time.monotonic()<end:s.pump(.05)
+  s.pump(.1);sync('quit-drained')
+ except BaseException:error=traceback.format_exc()
+ gone=not s.alive();before_hangup=gone
+ try:os.close(s.fd)
+ except OSError:pass
+ if not gone:
+  end=time.monotonic()+2
+  while s.alive() and time.monotonic()<end:time.sleep(.02)
+ return {'clean':before_hangup and s.status==0 and error is None,'wait_status':s.status,'exit_before_hangup':before_hangup,'error':error}
+
+support=SimpleNamespace(require_recording=require_recording,require_macro_buffer=require_macro_buffer,direct_quit=direct_quit)
+
+def api():
+ spec=importlib.util.spec_from_file_location("saveas_vt",ROOT/"tests/selection/terminal.py")
+ terminal=importlib.util.module_from_spec(spec);spec.loader.exec_module(terminal)
+ return SimpleNamespace(terminal=terminal,editing=runpy.run_path(str(ROOT/"tools/editing-row"),run_name="editing_observer"),SEED=b"foo.bar  baz\n",ESC=b"\x1b")
+
+def row(r,item,kind,root):
+ root.mkdir()
+ for n in ('home','config','state','cache','tmp'):(root/n).mkdir()
+ original=root/'fixture.txt';original.write_bytes(r.SEED);other=root/'other.txt';other.write_bytes(b'other buffer\n');copy=root/'copy.txt';dumpfile=root/'dump.bin';pathfile=root/'dump.path'
+ readonly=None
+ if kind=='save-as-overwrite-existing':copy.write_bytes(b'EXISTING DESTINATION\n')
+ if kind=='save-as-readonly-destination':
+  readonly=root/'readonly';readonly.mkdir();readonly.chmod(0o555);copy=readonly/'copy.txt'
+  try:(readonly/'permission-probe').write_bytes(b'probe')
+  except PermissionError:pass
+  else:
+   readonly.chmod(0o700);raise RuntimeError('read-only directory ineffective for this uid; setup error, not a semantic result')
+ if kind=='save-as-refused-path':copy=root/'missing-parent/copy.txt'
+ data_script='import buf; import span; import io; io.write('+json.dumps(str(dumpfile))+', span.text(buf.span(buf.current(), 0, buf.len(buf.current()))));'
+ path_script='import buf; import io; io.write('+json.dumps(str(pathfile))+', buf.path(buf.current()));'
+ bindings=[]
+ for key,cmd,arg in [('5','ed.quit_force',None),('6','ed.fl.eval',data_script),('2','ed.fl.eval',path_script),('3','ed.buf.open',str(original)),('4','ed.buf.open',str(other)),('8','ed.buf.open',str(copy)),('7','ed.macro.edit','a'),('10','ed.macro.record','a'),('9','ed.macro.stop',None),('12','ed.move.unit.next',None)]:
+  bindings.append('bind("L", "C-<f'+key+'>", '+json.dumps(cmd)+('' if arg is None else ', {sarg: '+json.dumps(arg)+'}')+')')
+ cfg=root/'config/yew';cfg.mkdir();(cfg/'init.fl').write_text('\n'.join(bindings)+'\n')
+ env={'PATH':'/usr/bin:/bin','HOME':str(root/'home'),'XDG_CONFIG_HOME':str(root/'config'),'XDG_STATE_HOME':str(root/'state'),'XDG_CACHE_HOME':str(root/'cache'),'TMPDIR':str(root/'tmp'),'SHELL':'/bin/sh','TERM':item.get('term','xterm-256color'),'LANG':'C.UTF-8','YEW_COLORS':'256','YEW_RUNTIME_DIR':str(item['runtime']),'YEW_LOG':str(root/'editor.log'),'YEW_CLIPBOARD':'none','YEW_OSC52':'off','ROW_SUFFIX':'txt'}
+ frames=[];vt=r.terminal.VT();seen=0;s=None;result={'editor':item['tag'],'case':kind,'body_error':None,'observations':{}}
+ with (root/'pty.raw').open('wb') as raw:
+  def sync(label):
+   nonlocal seen
+   vt.feed(bytes(s.raw[seen:]));seen=len(s.raw);frames.append({'label':label,'rows':vt.rows(),'cursor':[vt.y,vt.x]})
+  def take(label,data=None):
+   if data is not None:s.send(data)
+   s.pump(.3);sync(label)
+  def dump(label,path=True):
+   for p in (dumpfile,pathfile):
+    if p.exists():p.unlink()
+   take(label+'-read-text',b'\x1b[17;5~');assert dumpfile.exists(),'read-only text API failed'
+   data={'hex':dumpfile.read_bytes().hex(),'frame_rows':vt.rows()}
+   if path:
+    take(label+'-read-path',b'\x1b[1;5Q');assert pathfile.exists(),'read-only path API failed';data['path']=pathfile.read_text()
+   result['observations'][label]=data;return bytes.fromhex(data['hex'])
+  def command(label,text):
+   assert s.ex(text),'command input not delivered';take(label);return s.alive()
+  def document_mode(label):
+   for n in range(3):
+    if vt.rows()[23].startswith(' L '):return
+    assert s.alive(),'editor exited while cancelling the prompt'
+    take(label+'-escape-'+str(n+1),r.ESC)
+   assert vt.rows()[23].startswith(' L '),'C/port modal cancellation did not return to L'
+  try:
+   s=r.editing['Session'](str(item['binary']),str(root),env,raw);s.pump(1.2);take('startup');assert any('foo.bar  baz' in x for x in vt.rows()),'fixture not loaded'
+   if kind=='save-as-second-unsaved':
+    take('open-other',b'\x1b[1;5S');assert 'other.txt' in vt.rows()[23],'other buffer not opened'
+    take('dirty-other',b'iOTHER_UNSAVED');take('leave-other-insert',r.ESC);assert dump('other-before')==b'OTHER_UNSAVEDother buffer\n';take('return-original',b'\x1b[1;5R')
+   if kind in ('save-as-modified','save-as-readonly-destination','save-as-external-change-new-path'):
+    take('dirty-original',b'iUNSAVED');take('leave-insert',r.ESC)
+   if kind=='save-as-macro-buffer':
+    take('record',b'\x1b[21;5~');support.require_recording(vt.rows());take('motion',b'\x1b[24;5~');take('stop',b'\x1b[20;5~');assert 'recorded @a (1 events,' in vt.rows()[23];take('macro-edit',b'\x1b[18;5~');support.require_macro_buffer(vt.rows())
+   before=dump('before',kind!='save-as-macro-buffer');result['before_text_hex']=before.hex()
+   target=original if kind=='save-current-path' else copy
+   argument=str(target.relative_to(root)) if kind in ('save-as-readonly-destination','save-as-refused-path') else str(target)
+   result['alive_after_first']=command('after-first-write','w' if kind=='save-current-path' else 'w '+argument)
+   result['first_write_rows']=vt.rows();result['first_copy_hex']=target.read_bytes().hex() if target.exists() else None
+   if result['alive_after_first']:
+    document_mode('after-first');dump('after-first')
+    committed=target.exists() and target.read_bytes()==before;result['copy_matches_before']=committed
+    if committed and kind not in ('save-current-path','save-as-readonly-destination','save-as-refused-path'):
+     if kind=='save-as-second-unsaved':
+      take('revisit-other',b'\x1b[1;5S');dump('other-after');take('return-copy',b'\x1b[19;5~')
+     if kind=='save-as-external-change-new-path':
+      take('new-file-first-home',b'gg');take('new-file-first-edit',b'iFIRST');take('new-file-first-escape',r.ESC)
+      result['alive_after_baseline_save']=command('save-new-baseline','w');result['baseline_copy_hex']=copy.read_bytes().hex()
+      if s.alive():
+       document_mode('baseline');dump('new-baseline')
+       take('new-file-second-home',b'gg');take('new-file-second-edit',b'iSECOND');take('new-file-second-escape',r.ESC);dump('before-external-mutation');copy.write_bytes(b'EXTERNAL\n')
+       result['alive_after_external_check']=command('external-change-check','w');result['external_error_rows']=vt.rows();result['external_disk_hex']=copy.read_bytes().hex()
+       if s.alive():document_mode('external-error');dump('after-external-error')
+     else:
+      take('continued-home',b'G' if kind=='save-as-macro-buffer' else b'gg');take('continued-edit',b'i#CONTINUED\r' if kind=='save-as-macro-buffer' else b'iZ');take('continued-escape',r.ESC);dump('continued-before-save')
+      result['alive_after_continued_save']=command('continued-save','w');result['continued_copy_hex']=copy.read_bytes().hex()
+      if s.alive():
+       document_mode('continued');dump('after-continued-save')
+       if kind=='save-as-macro-buffer':
+        result['alive_after_explicit_macro_export']=command('continued-explicit-macro-export','w '+str(copy));result['explicit_macro_copy_hex']=copy.read_bytes().hex()
+        if s.alive():document_mode('explicit-macro');dump('after-explicit-macro-export')
+  except BaseException:result['body_error']=traceback.format_exc()
+  finally:
+   if s is not None:result['cleanup']=support.direct_quit(s,sync)
+   else:result['cleanup']={'clean':False,'wait_status':None}
+   if readonly is not None:readonly.chmod(0o700)
+   result.update(original_hex=original.read_bytes().hex(),other_disk_hex=other.read_bytes().hex(),copy_hex=copy.read_bytes().hex() if copy.exists() else None)
+   (root/'frames.json').write_text(json.dumps(frames,indent=2)+'\n');(root/'receipt.json').write_text(json.dumps(result,indent=2)+'\n')
+ return result
