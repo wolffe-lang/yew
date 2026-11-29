@@ -5,6 +5,19 @@ The format follows Keep a Changelog; the port has no release yet.
 
 ## Unreleased
 
+### Preserve snapshot ownership when saving to a new name (2026-11-29)
+
+- Save As keeps the destination's temporary disk baseline with its own text
+  buffer, then installs a baseline owned by the live document. Successful
+  replacement releases the old baseline; a refused write retains the
+  original metadata and buffer state. The snapshot ownership checks remain.
+- Add real-PTY cases for clean and modified documents, macro export, another
+  unsaved buffer, overwriting an existing file, unwritable destinations and
+  external changes to the new path. A correct copy alone is not success:
+  the editor must remain usable, preserve the other buffer and finish cleanly.
+- Retain C's macro distinction: a bare write stores the register even after
+  an explicit export; naming the destination again updates the exported file.
+
 ### Accept the ten word-unit motions from the command prompt (2026-11-29)
 
 - In W and H borrowing W, the ten shared unit-motion commands accepted from
