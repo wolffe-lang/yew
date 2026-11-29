@@ -34,11 +34,11 @@ def api():
  terminal=importlib.util.module_from_spec(spec);spec.loader.exec_module(terminal)
  return SimpleNamespace(terminal=terminal,editing=runpy.run_path(str(ROOT/"tools/editing-row"),run_name="editing_observer"),SEED=b"foo.bar  baz\n",ESC=b"\x1b")
 
-def wait_fixture(s,vt,sync,timeout=10):
+def wait_fixture(s,vt,sync,timeout=10,needle='foo.bar  baz'):
  end=time.monotonic()+timeout
  while time.monotonic()<end:
   s.pump(.1);sync('startup-wait')
-  if any('foo.bar  baz' in line for line in vt.rows()) and vt.rows()[23].startswith(' L '):return
+  if any(needle in line for line in vt.rows()) and vt.rows()[23].startswith(' L '):return
   assert s.alive(),'editor exited before the fixture frame'
  raise AssertionError('fixture frame deadline exceeded')
 
