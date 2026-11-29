@@ -34,6 +34,14 @@ def api():
  terminal=importlib.util.module_from_spec(spec);spec.loader.exec_module(terminal)
  return SimpleNamespace(terminal=terminal,editing=runpy.run_path(str(ROOT/"tools/editing-row"),run_name="editing_observer"),SEED=b"foo.bar  baz\n",ESC=b"\x1b")
 
+def wait_fixture(s,vt,sync,timeout=10):
+ end=time.monotonic()+timeout
+ while time.monotonic()<end:
+  s.pump(.1);sync('startup-wait')
+  if any('foo.bar  baz' in line for line in vt.rows()) and vt.rows()[23].startswith(' L '):return
+  assert s.alive(),'editor exited before the fixture frame'
+ raise AssertionError('fixture frame deadline exceeded')
+
 def row(r,item,kind,root):
  root.mkdir()
  for n in ('home','config','state','cache','tmp'):(root/n).mkdir()
@@ -79,7 +87,7 @@ def row(r,item,kind,root):
     take(label+'-escape-'+str(n+1),r.ESC)
    assert vt.rows()[23].startswith(' L '),'C/port modal cancellation did not return to L'
   try:
-   s=r.editing['Session'](str(item['binary']),str(root),env,raw);s.pump(1.2);take('startup');assert any('foo.bar  baz' in x for x in vt.rows()),'fixture not loaded'
+   s=r.editing['Session'](str(item['binary']),str(root),env,raw);wait_fixture(s,vt,sync)
    if kind=='save-as-second-unsaved':
     take('open-other',b'\x1b[1;5S');assert 'other.txt' in vt.rows()[23],'other buffer not opened'
     take('dirty-other',b'iOTHER_UNSAVED');take('leave-other-insert',r.ESC);assert dump('other-before')==b'OTHER_UNSAVEDother buffer\n';take('return-original',b'\x1b[1;5R')

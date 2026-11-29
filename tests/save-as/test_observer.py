@@ -2,9 +2,11 @@
 """Verdict controls only; fixtures are synthetic states, not native-run claims."""
 import copy,json,sys,unittest
 from pathlib import Path
+from unittest.mock import patch
 sys.dont_write_bytecode=True
 HERE=Path(__file__).resolve().parent;sys.path.insert(0,str(HERE))
 from check import validate,plant_exact,Contract,OWNER_ERROR
+import observe
 MANIFEST=json.loads((HERE/'manifest.json').read_text())
 FIX=json.loads((HERE/'verdict-fixtures.json').read_text())['cases']
 ROOT=Path('/fixture')
@@ -19,6 +21,30 @@ def planted():
         rows.append({'name':c['name'],'verdict':verdict(c['name'],d)})
     return rows
 class Tests(unittest.TestCase):
+    def test_cold_start_waits_for_a_real_fixture_frame(self):
+        class VT:
+            ready=False
+            def rows(self):
+                rows=['']*24
+                if self.ready:rows[1]='foo.bar  baz';rows[23]=' L '
+                return rows
+        vt=VT()
+        class Session:
+            pumps=0
+            def pump(self,seconds):
+                self.pumps+=1
+                if self.pumps==2:vt.ready=True
+            def alive(self):return True
+        s=Session();frames=[];observe.wait_fixture(s,vt,frames.append)
+        self.assertEqual(s.pumps,2);self.assertEqual(len(frames),2)
+    def test_startup_timeout_is_not_a_semantic_pass(self):
+        class VT:
+            def rows(self):return ['']*24
+        class Session:
+            def pump(self,seconds):pass
+            def alive(self):return True
+        with patch.object(observe.time,'monotonic',side_effect=[0,0,20]):
+            with self.assertRaisesRegex(AssertionError,'deadline'):observe.wait_fixture(Session(),VT(),lambda label:None)
     def test_all_nine_intents(self):
         for c in MANIFEST:self.assertEqual(verdict(c['name'])['kind'],'pass',c['name'])
     def test_complete_copy_but_dead_editor_is_red(self):
