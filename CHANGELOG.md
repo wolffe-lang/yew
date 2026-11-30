@@ -5,6 +5,27 @@ The format follows Keep a Changelog; the port has no release yet.
 
 ## Unreleased
 
+### A recording begun in H keeps H (2026-11-30)
+
+- A macro recorded while H was selecting over a unit (word, block, line, or
+  the character unit insert mode lends it) replayed in L: the selection was
+  lost and the motions ran as L's. The recorder now writes the new motion
+  word `Hw`, `Hb`, `Hl` or `Hc` ("H over this unit") at the start of such a
+  recording, so replaying it from the same place ends in H over the same
+  unit, at the same end, with the same anchor. Recordings made before this
+  are unchanged: they still replay in L.
+- This is a deliberate difference from the C editor, which writes `l` and
+  does not know the new word. The C editor and older builds of this port
+  refuse to load a macro file that contains it, and they refuse the whole
+  file: macros promoted into the library are kept together in `user.fl`,
+  so one recording begun in H means those editors skip every macro in
+  `user.fl`. They report the refusal when loading; they never replay the
+  recording wrongly.
+- `src/edit_h_recording_test.lu` records each motion in H over W, B, L and
+  insert mode, replays it, and compares mode, unit, end, anchor and the file
+  saved after deleting the selection; `tools/check-macro-crossing` checks
+  that the C editor refuses the new word and the port runs it.
+
 ### Insert's Alt+Right, openers in comments and strings, Ghostty over ssh (2026-12-02)
 
 - In Insert, Alt+Right moves one word right when no shadow suggestion
