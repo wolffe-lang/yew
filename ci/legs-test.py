@@ -317,9 +317,9 @@ SLOWEST = {
     ("fuzz", "against-c-3"): 72,
     ("fuzz", "against-c-4"): 65,      # fuzz_panes
     ("fuzz", "against-c-5"): 56.1,    # fuzz_groups 55.1 (cut at 52.3 once) and the C build
-    ("checked-cases", None): 47.0,    # PROJECTED, not yet measured: the slowest of sixteen shards at wolf
-                                      # 0.2.42, from the per-case times of runs 46412468170 (0.2.36) and
-                                      # 46429824089 (0.2.42), 2.05 times slower per case; at four shards
+    ("checked-cases", None): 28.3,    # shard 3/16 in 46452713791, the first sixteen-shard run (0.2.42;
+                                      # the others 17.1-27.8); projected at 47.0 before it, from runs
+                                      # 46412468170 (0.2.36) and 46429824089 (0.2.42); at four shards
                                       # 0.2.36 took 43.1-60.2 and 0.2.42 cut two shards at 90
     # The oracle's two release builds of the whole program take 47-78 minutes each on Linux and
     # 52-68 on macOS since the syntax engine: 244.1 in 45075029709, 255.6 in 45129915974.
