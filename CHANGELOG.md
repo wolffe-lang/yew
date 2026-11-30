@@ -17,6 +17,11 @@ The format follows Keep a Changelog; the port has no release yet.
   print, so `wolf test` refused `f32_test` as unsupported. Its three `f32`
   comparisons now go through `f32_eq`, the same `==`, and the file runs
   natively under `wolf test` as before.
+- The checked-cases job runs in sixteen shards instead of four. Under
+  0.2.42 the checked machine takes about 2.05 times as long per case (1,116
+  cases matched between a 0.2.36 and a 0.2.42 run: 7,365 s against 15,097 s),
+  and two of the four shards hit the 90-minute cap. Every 16th case per shard
+  puts the slowest at about 47 minutes, projected.
 
 ### Preserve snapshot ownership when saving to a new name (2026-11-29)
 
