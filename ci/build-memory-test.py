@@ -330,9 +330,11 @@ def no_build_families(work):
 
 WORKFLOWS = {
     # ci.yml with the trunk push lookup: the legs job reads runs, names its tree and hands its
-    # step the token, and macos-fuzz and macos-perf run where the plan says. No build line moved;
-    # the macOS perf_cmdcomp harness build's step cap is 150; the legs job runs the fetch's self-test.
-    ".github/workflows/ci.yml": "f422e3335b38edbfe48eddb6fa66d1d35bef1ffcdd2d527936adc64b2ef9356c",
+    # step the token, and macos-fuzz and macos-perf run where the plan says. The macOS
+    # perf_cmdcomp harness build's step cap is 150; the legs job runs the fetch's self-test; then
+    # checked-cases in sixteen shards (the pin to wolf 0.2.42): its matrix and `--shard` moved.
+    # No build line moved.
+    ".github/workflows/ci.yml": "72ed9521a29e9026960a4380b34389bf4fff61992dc802ffb1e21829f42be04d",
     ".github/workflows/toyvm.yml": "dd36e8c9db62dfe80a252f6a064524b528762d0a48646984fbca54a7d70dd89f",
     ".github/workflows/float-hosts.yml": "73ee4db9283aedc1c4c782dbbd1320a5f29305e1fb612410be013278c4347373",
 }
