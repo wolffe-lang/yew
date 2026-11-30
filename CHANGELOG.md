@@ -5,6 +5,22 @@ The format follows Keep a Changelog; the port has no release yet.
 
 ## Unreleased
 
+### A restored tab is named as an opened one; the restore prompt keeps its answers (2026-11-30)
+
+- A tab restored from workspace state was named by its full path, so the
+  restore prompt, the write messages and the tab picker showed the full
+  path where the C editor shows the name relative to the workspace root.
+  A restored tab is now named as the same file opened directly is. The
+  state file still holds each tab's full path.
+- When the restore prompt's row is too narrow, the file's name now gives
+  way from the left behind a leading ellipsis and "[r]ecover [d]iscard
+  [esc] open as-is" stays whole, down to 69 columns in L mode; below that
+  the row is clipped at its end as any message is. This is a deliberate
+  difference from the C editor, which clips the end first.
+- `src/edit_restore_name_test.lu` applies one editor's state to another,
+  stages a real crash journal through the text layer, and reads the footer
+  row at 80, 69 and 68 columns, with and without the drawer.
+
 ### The toolchain fetch tries a server's passing error again (2026-12-01)
 
 - `tools/fetch-toolchain` downloads each archive through `fetch_download`
