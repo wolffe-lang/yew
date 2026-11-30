@@ -1207,6 +1207,30 @@ command's help text and in its unit's header, and is held by rows of its
 own. Any changed C golden is separately listed and pinned in
 `tools/goldens-divergences.txt`.
 
+- **A recording begun in H keeps H: the motion word `Hl`, `Hw`, `Hb`, `Hc`**
+  (`src/fl/lex.lu`, `src/edit/motion_tab.lu`, `src/edit/record.lu`). The
+  Fletch spec in `docs/fletch-spec.md` is sagitta's, kept byte for byte
+  (`tools/check-fletch-spec`), so the port's one addition to its motion
+  layer is stated here. Grammar (§2): `motion_word = … | HUNIT`, where
+  `HUNIT` is one of `Hl`, `Hw`, `Hb` and `Hc`, read as one word (§1.6).
+  Meaning (§3): H over the named unit (line, word, block, or the char unit
+  insert mode lends H). When the editor is already in H over that unit the
+  word does nothing, so the selection, its anchor, its kind and its
+  stickiness are kept; otherwise it enters the unit's mode (insert mode for
+  `c`) and then H, which borrows it, keeping the anchor the cursor has.
+  The recorder (§3, invariant 10) annotates a segment begun in H over U as
+  `HU` where sagitta writes `l`, so the round-trip law now holds for a
+  recording begun in H: replayed from the state it was recorded in, it ends
+  in H over the same unit with the recorded endpoint and the original
+  anchor. An older recording keeps its meaning: one begun in H before this
+  carries `l` and still replays in L, its motions L's. sagitta and older
+  port builds do not know `HU`: sagitta's loader refuses a macro file that
+  holds one ("no command has word 'Hw'"), and the refusal is the whole
+  file's. Recordings promoted into the macro library share `user.fl`, so
+  one recording begun in H makes those editors skip every macro in
+  `user.fl`: a refusal at load, never a wrong replay. Rows:
+  `src/edit_h_recording_test.lu`, `tools/check-macro-crossing`.
+
 - **Editing comfort** (`src/edit/lines.lu`, `pairs.lu`, `pane_cmds.lu`):
   Shift+Tab dedents the current/selected lines without collapsing the
   caret/selection. Insert-only Alt+Up/Down transposes lines, retaining
