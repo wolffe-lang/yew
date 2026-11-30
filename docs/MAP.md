@@ -1026,7 +1026,9 @@ One paragraph each; yw01's is drafted in full
   checked machine's per-byte `str` copy) listed; R-yw06-11..14 asked.
 - **yw07 — Fletch core** (s28–s31; `src/fl/` lex, parse, compile, vm,
   value, gc, opcodes, data, module, std*). The frozen spec
-  (`.docs/fletch-spec.md`, copied verbatim), lexer, parser, bytecode,
+  (`.docs/fletch-spec.md`, copied verbatim; the port's one addition to
+  its motion grammar, `Hl` `Hw` `Hb` `Hc`, is stated in §9, never in the
+  copy), lexer, parser, bytecode,
   the VM with switch dispatch, the GC per ruling R3, the std modules.
   Goldens: `tests/fletch/` conformance through `yew fl`. Gaps: G6.
   **Drafted in full by yw06** (`notes/contracts/yw07-fletch-core.md`):
