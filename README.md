@@ -40,7 +40,7 @@ number from the same run, and a 2x gate holds from the first paint.
 Campaigns 00 to 07 of sagitta's fifteen (yw00 to yw09), campaign 09's
 language server client (yw11) and campaign 11's git layer and F mode
 (yw13), at wolf
-0.2.36 (lupin 0.1.58): `util` and `unicode` (tables generated from `ucd/16.0.0/`,
+0.2.42 (lupin 0.1.63): `util` and `unicode` (tables generated from `ucd/16.0.0/`,
 identical to sagitta's); the terminal (raw mode, the input decoder, the
 cell grid and damage renderer, the restore on every exit path); the text
 engine (piece tree, byte-exact load, the atomic and synced save, the
@@ -150,8 +150,11 @@ compiler job's log and summary. These are compiler-memory observations,
 not editor runtime-memory measurements or simultaneous process-tree totals.
 Each build also keeps its major page-fault count, since on a runner short of
 memory paging can hold a build's resident peak below what it needs.
-With wolf pinned at 0.2.36 they describe today's builds; the next pin change
-will show its memory cost on the first run. No extra builds are added.
+With wolf pinned at 0.2.42 they describe today's builds. On an arm64 Mac
+with 48 GiB of memory, the editor's native build at 0.2.42 peaked at
+6,438,305,792 bytes (6.0 GiB, 12.5 % of the host's memory) and its release
+build at 4,994,662,400 bytes (4.7 GiB). The next pin change will show its
+memory cost on the first run. No extra builds are added.
 The row reports and does not gate: `YEW_BUILD_MEMORY_ENFORCE=0` keeps the
 memory-share policy off while baselines accumulate. Each job retains its
 `report.json` and invocation records for 30 days in a stable
