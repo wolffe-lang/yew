@@ -5,6 +5,14 @@ The format follows Keep a Changelog; the port has no release yet.
 
 ## Unreleased
 
+### The pin to wolf 0.2.42 / lupin 0.1.63 (2026-11-30)
+
+- The pin moves to wolf 0.2.42 / lupin 0.1.63 and the bundled wolf-std
+  `d58f9e1c`, every archive by its published digest; no source moves. It
+  spans 0.2.37 to 0.2.42: the native ABI is `wolf-abi-3`, and a very large
+  program builds in about the memory 0.2.37 needed (wolf-lang#1216). The
+  build-memory row reports the new pin's cost on its first run.
+
 ### The macOS perf_cmdcomp harness build gets 150 minutes (2026-11-30)
 
 - The oracle's macOS leg gives `build perf_cmdcomp harnesses (hard gate)`
