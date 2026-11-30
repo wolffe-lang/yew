@@ -1214,7 +1214,7 @@ own. Any changed C golden is separately listed and pinned in
   Fletch spec in `docs/fletch-spec.md` is sagitta's, kept byte for byte
   (`tools/check-fletch-spec`), so the port's one addition to its motion
   layer is stated here. Grammar (§2): `motion_word = … | HUNIT`, where
-  `HUNIT` is one of `Hl`, `Hw`, `Hb` and `Hc`, read as one word (§1.6).
+  `HUNIT` is one of `Hl`, `Hw` and `Hb`, read as one word (§1.6).
   Meaning (§3): H over the named unit (line, word, block, or the char unit
   insert mode lends H). When the editor is already in H over that unit the
   word does nothing, so the selection, its anchor, its kind and its
