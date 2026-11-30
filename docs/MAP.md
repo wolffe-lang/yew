@@ -1422,3 +1422,15 @@ own. Any changed C golden is separately listed and pinned in
   ends the drawer above it, and `ed_render` lays out again when the footer's
   span no longer matches the prompt state (`layout_footer_stale`), since a
   prompt opens and closes in many places and none of them asks for a layout.
+
+- **The restore prompt keeps its three answers whole** (`src/edit/message.lu`,
+  `src/edit/ed.lu`). sagitta clips a message at its end
+  (`message.c:249-300`), so a restore prompt naming a long file lost
+  "[r]ecover [d]iscard [esc] open as-is" first. Here, when the row is too
+  narrow, the file's name gives way from the left behind a leading
+  ellipsis, down to the ellipsis alone; the fixed text and the ellipsis
+  take 66 cells, so in L mode 69 columns is the narrowest row that holds
+  the answers, and below it the row is clipped at its end as before. The
+  name is the tab's: a tab restored from workspace state is named relative
+  to the workspace root, as C names it (`tabs.c:309`); until this the port
+  named it by its full path. Rows: `src/edit_restore_name_test.lu`.
