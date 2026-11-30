@@ -8,10 +8,15 @@ The format follows Keep a Changelog; the port has no release yet.
 ### The pin to wolf 0.2.42 / lupin 0.1.63 (2026-11-30)
 
 - The pin moves to wolf 0.2.42 / lupin 0.1.63 and the bundled wolf-std
-  `d58f9e1c`, every archive by its published digest; no source moves. It
-  spans 0.2.37 to 0.2.42: the native ABI is `wolf-abi-3`, and a very large
-  program builds in about the memory 0.2.37 needed (wolf-lang#1216). The
-  build-memory row reports the new pin's cost on its first run.
+  `d58f9e1c`, every archive by its published digest. It spans 0.2.37 to
+  0.2.42: the native ABI is `wolf-abi-3`, and a very large program builds in
+  about the memory 0.2.37 needed (wolf-lang#1216). The build-memory row
+  reports the new pin's cost on its first run.
+- One test moves with it. Since 0.2.37 an `==` written as `assert`'s
+  condition keeps both operands to print on failure, and an `f32` does not
+  print, so `wolf test` refused `f32_test` as unsupported. Its three `f32`
+  comparisons now go through `f32_eq`, the same `==`, and the file runs
+  natively under `wolf test` as before.
 
 ### Preserve snapshot ownership when saving to a new name (2026-11-29)
 
