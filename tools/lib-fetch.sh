@@ -13,7 +13,7 @@
 # pinned one. $YEW_FETCH_SLEEP stands in for sleep (tools/check-fetch-retry).
 fetch_download() {
     fetch_n=1
-    for fetch_wait in 10 30 last; do
+    for fetch_wait in last; do
         rm -f "$2"
         curl -sSfL --connect-timeout 30 --max-time 600 -o "$2" "$1" 2>"$2.err" && {
             rm -f "$2.err"
