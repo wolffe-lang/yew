@@ -35,7 +35,10 @@
       on every host, in four shards of its run list (yw07b); `oracle-cmdcomp`
       (yw13: the linux oracle leg's perf_cmdcomp harness build and its 2x
       gate) needs it, runs on ubuntu, and only where the linux oracle leg
-      runs; the outputs are declared; the trunk
+      runs; `macos-cmdcomp` (the macOS oracle leg's perf_cmdcomp harness
+      build, a hard gate, handed to macos-perf by artifact) needs it, runs
+      on macOS, and only where the macOS oracle leg runs; the outputs are
+      declared; the trunk
       push, the pull request, the nightly and the dispatch are there; cancel-in-progress
       is for pull requests only and every other run has a group of its own
       run id; a red nightly, and only a red nightly, runs
@@ -47,7 +50,8 @@
       stand-in for the REST API and a scratch git repository: a completed,
       successful pull request or dispatch run of ci.yml at the commit, whose
       `legs` job tested the same tree and whose jobs of a macOS kind (the
-      oracle's macOS leg, macos-fuzz, macos-perf) are each there once and
+      oracle's macOS leg with its perf_cmdcomp harness job, macos-fuzz,
+      macos-perf) are each there once and
       green on macOS, lets the push leave that kind, and the plan names the
       run; anything less runs it: no such run, another event, another tree,
       no tree, a missing, duplicate, cancelled or non-macOS job, a jobs
@@ -121,9 +125,10 @@ def matrices(m):
 # The macOS jobs a trunk push may leave, by the names GitHub gives them (L4
 # reads them back from the workflow; L8 feeds them to the planner).
 MAC_ORACLE = "oracle (macos-latest, --cc clang, true)"
+MAC_CMDCOMP = "perf_cmdcomp harnesses (macOS arm64, the oracle leg's)"
 MAC_FUZZ = ["fuzz (macOS arm64, against-c-%d)" % i for i in (1, 2, 3, 4)]
 MAC_PERF = ["perf (macOS arm64, editor)", "perf (macOS arm64, components)"]
-MAC_JOBS = [MAC_ORACLE] + MAC_FUZZ + MAC_PERF
+MAC_JOBS = [MAC_ORACLE, MAC_CMDCOMP] + MAC_FUZZ + MAC_PERF
 
 
 def hosts(m):
@@ -164,7 +169,7 @@ say(night == BEFORE, "L3 the nightly runs exactly the legs every push ran before
 # --- L4 the wiring -----------------------------------------------------------------
 wf = open(WORKFLOW, encoding="utf-8").read()
 JOBS = re.findall(r"^  ([A-Za-z0-9_-]+):\s*$", wf[wf.index("\njobs:\n"):], re.M)
-say(JOBS == ["legs", "port", "unit", "macos-unit", "fuzz", "checked-cases", "oracle", "oracle-cmdcomp", "macos-fuzz", "macos-perf", "nightly-red"], "L4 the jobs: %s" % " ".join(JOBS))
+say(JOBS == ["legs", "port", "unit", "macos-unit", "fuzz", "checked-cases", "oracle", "oracle-cmdcomp", "macos-cmdcomp", "macos-fuzz", "macos-perf", "nightly-red"], "L4 the jobs: %s" % " ".join(JOBS))
 blocks = {}
 for j in JOBS:
     m = re.search(r"^  %s:\s*\n(.*?)(?=^  [A-Za-z0-9_-]+:\s*$|\Z)" % re.escape(j), wf, re.M | re.S)
@@ -192,15 +197,16 @@ say("    if: ${{ needs.legs.outputs.macos_fuzz == 'true' }}\n" in blocks["macos-
     and "    if: ${{ needs.legs.outputs.macos_perf == 'true' }}\n" in blocks["macos-perf"],
     "L4 macos-fuzz and macos-perf run where the plan says")
 # The names the lookup matches are the ones this workflow gives its macOS jobs.
-rendered = []
+cmdcomp_name = re.search(r"^    name: (.*)$", blocks.get("macos-cmdcomp", ""), re.M)
+rendered = [cmdcomp_name.group(1)] if cmdcomp_name else []
 for j in ("macos-fuzz", "macos-perf"):
     nm = re.search(r"^    name: (.*)$", blocks[j], re.M)
     fam = re.search(r"^        family: \[([^\]]+)\]$", blocks[j], re.M)
     rendered += [nm.group(1).replace("${{ matrix.family }}", f.strip()) for f in fam.group(1).split(",")] if nm and fam else []
 mac_oracle = [l for l in plan("schedule").get("matrix_oracle", []) if l["os"] == M]
 oracle_name = ["oracle (%s)" % ", ".join(str(v).lower() if isinstance(v, bool) else v for v in l.values()) for l in mac_oracle]
-say(oracle_name == [MAC_ORACLE] and not re.search(r"^    name: ", blocks["oracle"], re.M) and rendered == MAC_FUZZ + MAC_PERF
-    and all(re.search(r"^    runs-on: macos-latest$", blocks[j], re.M) for j in ("macos-fuzz", "macos-perf")),
+say(oracle_name == [MAC_ORACLE] and not re.search(r"^    name: ", blocks["oracle"], re.M) and rendered == [MAC_CMDCOMP] + MAC_FUZZ + MAC_PERF
+    and all(re.search(r"^    runs-on: macos-latest$", blocks[j], re.M) for j in ("macos-cmdcomp", "macos-fuzz", "macos-perf")),
     "L4 the macOS jobs a trunk push looks for are named as this workflow names them: %s" % (oracle_name + rendered))
 for j in ("port", "oracle"):
     b = blocks[j]
@@ -272,6 +278,12 @@ say("    needs: legs\n" in oc and re.search(r"^    runs-on: ubuntu-24.04$", oc, 
     and "    if: ${{ contains(needs.legs.outputs.matrix_oracle, 'ubuntu-24.04') }}\n" in oc
     and "          tools/run-perf-cmdcomp --build-only\n" in oc and "          PERF_PREBUILT=1 tools/run-perf-cmdcomp --trials 100\n" in oc,
     "L4 oracle-cmdcomp needs the legs and runs the linux oracle leg's perf_cmdcomp rows on ubuntu, where that leg runs")
+mc = blocks.get("macos-cmdcomp", "")
+say("    needs: legs\n" in mc and re.search(r"^    runs-on: macos-latest$", mc, re.M) is not None
+    and "    if: ${{ contains(needs.legs.outputs.matrix_oracle, 'macos-latest') }}\n" in mc
+    and "          tools/run-perf-cmdcomp --build-only\n" in mc and "PERF_PREBUILT" not in mc
+    and "tools/run-perf-cmdcomp" not in blocks["oracle"] and "    needs: [legs, oracle, macos-cmdcomp]\n" in blocks["macos-perf"],
+    "L4 macos-cmdcomp needs the legs and builds the macOS oracle leg's perf_cmdcomp harness on macOS, where that leg runs, for macos-perf")
 say(re.search(r"^  push:\n    branches: \[trunk\]\n", wf, re.M) is not None and re.search(r"^  pull_request:\s*$", wf, re.M) is not None
     and re.search(r"^  schedule:\n(\s+#.*\n)*\s+- cron: ", wf, re.M) is not None and re.search(r"^  workflow_dispatch:\s*$", wf, re.M) is not None,
     "L4 the trunk push, the pull request, the nightly and the dispatch are there")
@@ -281,7 +293,7 @@ g = g.group(1).rstrip() if g else ""
 say(g.endswith("|| format('ci-{0}-{1}', github.event_name, github.run_id) }}") and "github.head_ref" in g,
     "L4 a pull request's runs share its branch's group; every other run has a group of its own run id")
 n = blocks["nightly-red"]
-say("    needs: [legs, port, unit, macos-unit, fuzz, checked-cases, oracle, oracle-cmdcomp, macos-fuzz, macos-perf]\n" in n and "    if: ${{ failure() && github.event_name == 'schedule' }}\n" in n
+say("    needs: [legs, port, unit, macos-unit, fuzz, checked-cases, oracle, oracle-cmdcomp, macos-cmdcomp, macos-fuzz, macos-perf]\n" in n and "    if: ${{ failure() && github.event_name == 'schedule' }}\n" in n
     and "      issues: write\n" in n and "        run: ci/nightly-red.sh\n" in n and "WORKFLOW: ${{ github.workflow }}" in n,
     "L4 a red nightly, and only a red nightly, runs ci/nightly-red.sh with issues: write")
 
@@ -319,9 +331,15 @@ SLOWEST = {
     ("checked-cases", None): 60.2,    # shard 2/4 cut in 44996018243's first attempt and in 45129915974;
                                       # 43.1-58.1 in seven other runs; shard 4/4 57.3 in 44996018243
     # The oracle's two release builds of the whole program take 47-78 minutes each on Linux and
-    # 52-68 on macOS since the syntax engine: 244.1 in 45075029709, 255.6 in 45129915974.
-    ("oracle", "ubuntu-24.04"): 244.1, ("oracle", "ubuntu-24.04-arm"): 4, ("oracle", "macos-latest"): 255.6,
+    # 52-68 on macOS since the syntax engine: 244.1 in 45075029709, 255.6 in 45129915974. The
+    # macOS leg's perf_cmdcomp harness build is macos-cmdcomp's since it ran 284 minutes with that
+    # build cut at 90 (46472843250). Without it the leg took 187.6 (45129915974), 189.6
+    # (46412853907), 191.4 (46471983151) and 193.8 (46472843250, the build's cut 90.2 taken off).
+    ("oracle", "ubuntu-24.04"): 244.1, ("oracle", "ubuntu-24.04-arm"): 4, ("oracle", "macos-latest"): 193.8,
     ("oracle-cmdcomp", None): 63,
+    # The build took 62.4, 68.0 and 68.5 under wolf 0.2.36 and was cut at 90.2 under 0.2.42
+    # (46472843250): a lower bound, with about 3 minutes of setup.
+    ("macos-cmdcomp", None): 94,
     ("macos-fuzz", "against-c-1"): 92.5,  # 45076451516
     ("macos-fuzz", "against-c-2"): 64.8,  # fuzz_tabs 57.1, fuzz_gitignore 6.9 and the C build
     ("macos-fuzz", "against-c-3"): 61,    # fuzz_panes
@@ -682,6 +700,18 @@ api.close()
 
 api = FakeAPI([wrun(7016)], {7016: green(drop=[MAC_ORACLE])})
 row("the oracle's macOS leg absent: it runs, the green kinds do not", api, dict(FULL, macos_fuzz=False, macos_perf=False))
+api.close()
+
+api = FakeAPI([wrun(7051)], {7051: green(swap={MAC_CMDCOMP: wjob(MAC_CMDCOMP, conclusion="failure")})})
+got, err, v = row("the macOS perf_cmdcomp harness red, the oracle's macOS leg green: the leg and its harness run", api,
+                  dict(FULL, macos_fuzz=False, macos_perf=False))
+say(skipped_by(v) == {"macos-fuzz": ("pull_request", 7051), "macos-perf": ("pull_request", 7051)},
+    "L8 the oracle's macOS leg is not left while its perf_cmdcomp harness job is red")
+api.close()
+
+api = FakeAPI([wrun(7052)], {7052: green(drop=[MAC_CMDCOMP])})
+row("the macOS perf_cmdcomp harness absent: the oracle's macOS leg and its harness run", api,
+    dict(FULL, macos_fuzz=False, macos_perf=False))
 api.close()
 
 api = FakeAPI([wrun(7017), wrun(7018, conclusion="failure")], {7017: green(drop=MAC_FUZZ), 7018: green()})
