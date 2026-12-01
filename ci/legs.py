@@ -97,9 +97,12 @@ def matrix_name(job, leg):
     return "%s (%s)" % (job, ", ".join(str(v).lower() if isinstance(v, bool) else str(v) for v in leg.values()))
 
 
-# Each macOS kind a trunk push may leave, by its jobs' names.
+# Each macOS kind a trunk push may leave, by its jobs' names. The oracle's
+# macOS leg goes with macos-cmdcomp, which builds that leg's perf_cmdcomp
+# harness where the leg runs: one is left only when both were green.
 KINDS = {
-    "oracle-macos": [matrix_name("oracle", l) for l in ORACLE if l["os"] == MAC],
+    "oracle-macos": [matrix_name("oracle", l) for l in ORACLE if l["os"] == MAC]
+                    + ["perf_cmdcomp harnesses (macOS arm64, the oracle leg's)"],
     "macos-fuzz": ["fuzz (macOS arm64, %s)" % f for f in ("against-c-1", "against-c-2", "against-c-3", "against-c-4")],
     "macos-perf": ["perf (macOS arm64, %s)" % f for f in ("editor", "components")],
 }
