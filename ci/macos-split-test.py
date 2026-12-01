@@ -242,7 +242,7 @@ def main():
     # leg (the linux harness then built twice per run); the macos-oracle
     # artifact packing it again; and the moved 2x gate dropped from
     # oracle-cmdcomp.
-    anchor = "      # yw04 (s20 DoD 2-3): the regex gates"
+    anchor = "      - name: the regex golden table is the pin's\n"
     assert text.count(anchor) == 1
     rebuilt = ("      - name: build perf_cmdcomp harnesses (hard gate)\n%s        timeout-minutes: 150\n        run: |\n"
                "          python3 -I tools/check-perf-cmdcomp-build\n          tools/run-perf-cmdcomp --build-only\n\n")
