@@ -28,6 +28,13 @@ against-c-2 in 119 (fuzz_tabs 55.1, fuzz_groups 56.8). fuzz_groups is a
 family of its own on both hosts (against-c-5 on linux, against-c-4 on
 macOS). ci/legs-test.py's L6 holds every job's cap against its slowest
 measured time.
+
+The macOS harness build left the oracle leg too: that leg ran 284 minutes
+with the build cut at 90 (run 46472843250), past what L6's 30 % margin
+allows under its 333. The build is the macos-cmdcomp job's, which runs where
+the macOS oracle leg runs and hands the port's harness to macos-perf by
+artifact. The controls refuse the build back in the oracle job, macos-perf
+without the new job's artifact, and the build's cap back at 90.
 """
 from pathlib import Path
 import re
@@ -67,8 +74,9 @@ MEASURED = {
 # runs, and 60+ (cut) on trunk run 44206088511; 62.5 and 68.6 under wolf 0.2.36
 # (runs 46412853907, 46471983151), and 90+ (cut in codegen) under 0.2.42 (run
 # 46472843250), so the cap must clear 90 by 30 %. On a Mac the same build took
-# 44.3 minutes under 0.2.36 and 42.1 under 0.2.42: the hosted runner, not the
-# compiler, sets this figure.
+# 44.3 minutes under 0.2.36 and 42.1 under 0.2.42, and on the hosted jobs the
+# editor's and demo_paint's release builds did not slow: 0.2.42 builds this
+# harness more slowly on the hosted runner alone, for a reason not known.
 MACOS_CMDCOMP_BUILD = 90.0                           # cut: a lower bound
 CMDCOMP_BUILD = 60.2                                 # cut at the old 60: a lower bound
 
@@ -96,13 +104,14 @@ def steps(block):
 def validate(text):
     oracle = job(text, "oracle")
     cmdcomp = job(text, "oracle-cmdcomp")
+    mcc = job(text, "macos-cmdcomp")
     fuzz = job(text, "macos-fuzz")
     perf = job(text, "macos-perf")
     # The linux oracle leg's measurements: the oracle job's non-macOS steps
     # and the oracle-cmdcomp job's, which runs on that leg alone.
     linux = steps(oracle) + steps(cmdcomp)
     assert "    needs: legs\n" in fuzz
-    assert "    needs: [legs, oracle]\n" in perf
+    assert "    needs: [legs, oracle, macos-cmdcomp]\n" in perf
     assert "family: [against-c-1, against-c-2, against-c-3, against-c-4]" in fuzz
     assert "family: [editor, components]" in perf
     for block in (fuzz, perf):
@@ -165,12 +174,21 @@ def validate(text):
     for name, block in linux:
         if name.startswith("build "):
             assert "continue-on-error" not in block, "compile gate became advisory"
-    assert "tools/run-perf-cmdcomp --build-only" in oracle
-    # The harness is built once per leg: oracle on macOS, oracle-cmdcomp on linux.
-    built = [b for n, b in steps(oracle) if n == "build perf_cmdcomp harnesses (hard gate)"]
-    assert len(built) == 1 and "if: matrix.port && runner.os == 'macOS'\n" in built[0], "linux harness built twice"
+    # The harness is built once per leg and never in oracle: macos-cmdcomp on
+    # macOS, oracle-cmdcomp on linux.
+    assert "tools/run-perf-cmdcomp --build-only" not in oracle, "the oracle job builds the perf_cmdcomp harness again"
+    built = [b for n, b in steps(mcc) if n == "build perf_cmdcomp harnesses (hard gate)"]
+    assert len(built) == 1 and "tools/run-perf-cmdcomp --build-only\n" in built[0], "the macOS harness build"
+    assert "python3 -I tools/check-perf-cmdcomp-build\n" in built[0] and "continue-on-error" not in built[0]
+    assert "        if:" not in built[0], "the macOS harness build runs wherever its job runs"
     mcap = re.search(r"^        timeout-minutes: (\d+)$", built[0], re.M)
     assert mcap is not None and int(mcap.group(1)) >= 1.3 * MACOS_CMDCOMP_BUILD, "the macOS harness build's cap"
+    assert job_cap(mcc) >= int(mcap.group(1)) + 10, "the macOS job's cap holds the build, the setup and the hand-off"
+    assert "    needs: legs\n" in mcc and "    runs-on: macos-latest\n" in mcc
+    assert "    if: ${{ contains(needs.legs.outputs.matrix_oracle, 'macos-latest') }}\n" in mcc
+    assert "          tar -czf target/macos-cmdcomp.tar.gz target/macos-cmdcomp-head target/perf-cmdcomp/perf-cmdcomp\n" in mcc
+    assert "          name: macos-cmdcomp\n" in mcc and "if-no-files-found: error" in mcc
+    assert "PERF_PREBUILT" not in mcc, "the measurement stays in macos-perf"
     # yew#145: startup_multiple_files snapshots 50 ms after the last output; the
     # yw06 cases step waits four times as long, as tools/goldens-selftest does. This
     # guards the setting only; it cannot show the flake gone on a slow runner.
@@ -185,22 +203,28 @@ def validate(text):
     assert "    needs: legs\n" in cmdcomp and "    runs-on: ubuntu-24.04\n" in cmdcomp
     assert "    if: ${{ contains(needs.legs.outputs.matrix_oracle, 'ubuntu-24.04') }}\n" in cmdcomp
     assert "actions/upload-artifact@v4" in oracle and "if-no-files-found: error" in oracle
-    assert "target/perf-cmdcomp/perf-cmdcomp" in oracle and "target/oracle/sagitta" in oracle
+    assert "target/perf-cmdcomp/perf-cmdcomp" not in oracle and "target/oracle/sagitta" in oracle
     assert "tar -czf target/macos-oracle.tar.gz" in oracle
     assert "actions/download-artifact@v4" in perf and "run-id:" not in perf
     assert 'test "$(cat target/macos-oracle-head)" = "$(git rev-parse HEAD)"' in perf
     assert "tar -xzf target/macos-input/macos-oracle.tar.gz" in perf
-    assert "needs: [legs, port, unit, macos-unit, fuzz, checked-cases, oracle, oracle-cmdcomp, macos-fuzz, macos-perf]" in job(text, "nightly-red")
+    assert "          name: macos-cmdcomp\n" in perf and "tar -xzf target/macos-input/macos-cmdcomp.tar.gz" in perf
+    assert 'test "$(cat target/macos-cmdcomp-head)" = "$(git rev-parse HEAD)"' in perf
+    assert "test -x target/perf-cmdcomp/perf-cmdcomp" in perf
+    assert "needs: [legs, port, unit, macos-unit, fuzz, checked-cases, oracle, oracle-cmdcomp, macos-cmdcomp, macos-fuzz, macos-perf]" in job(text, "nightly-red")
 
 
 def main():
     text = (Path(__file__).resolve().parent.parent / ".github/workflows/ci.yml").read_text()
     validate(text)
+    refused = 0
     mutations = [
         ("--sessions=2000", "--sessions=20"),
         ("family: [against-c-1, against-c-2, against-c-3, against-c-4]", "family: [against-c-1, against-c-2, against-c-3]"),
         ("family: [editor, components]", "family: [editor, components, extra]"),
         ('test "$(cat target/macos-oracle-head)" = "$(git rev-parse HEAD)"', "true"),
+        ('test "$(cat target/macos-cmdcomp-head)" = "$(git rev-parse HEAD)"', "true"),
+        ("    needs: [legs, oracle, macos-cmdcomp]\n", "    needs: [legs, oracle]\n"),
         ("        timeout-minutes: 60\n", "        timeout-minutes: 15\n"),
     ]
     for old, new in mutations:
@@ -211,23 +235,33 @@ def main():
         try:
             validate(broken)
         except AssertionError:
+            refused += 1
             continue
         raise AssertionError("control accepted regression: " + old)
-    # The linux split's controls: the harness built on linux in oracle again
-    # (twice per run), and the moved 2x gate dropped from oracle-cmdcomp.
-    cmd_start = text.index("  oracle-cmdcomp:\n")
-    linux_controls = [
-        (0, "        if: matrix.port && runner.os == 'macOS'\n        timeout-minutes: 150\n", "        if: matrix.port\n        timeout-minutes: 150\n"),
-        (cmd_start, "          PERF_PREBUILT=1 tools/run-perf-cmdcomp --trials 100\n", "          true\n"),
-    ]
-    for start, old, new in linux_controls:
+    # The harness built in the oracle job again, on its macOS leg or on every
+    # leg (the linux harness then built twice per run); the macos-oracle
+    # artifact packing it again; and the moved 2x gate dropped from
+    # oracle-cmdcomp.
+    anchor = "      # yw04 (s20 DoD 2-3): the regex gates"
+    assert text.count(anchor) == 1
+    rebuilt = ("      - name: build perf_cmdcomp harnesses (hard gate)\n%s        timeout-minutes: 150\n        run: |\n"
+               "          python3 -I tools/check-perf-cmdcomp-build\n          tools/run-perf-cmdcomp --build-only\n\n")
+    packed = "target/tools/demo_paint\n"
+    assert packed in text[text.index("tar -czf target/macos-oracle.tar.gz"):]
+    for start, old, new in (
+        (0, anchor, rebuilt % "        if: matrix.port && runner.os == 'macOS'\n" + anchor),
+        (0, anchor, rebuilt % "        if: matrix.port\n" + anchor),
+        (text.index("tar -czf target/macos-oracle.tar.gz"), packed, "target/tools/demo_paint \\\n            target/perf-cmdcomp/perf-cmdcomp\n"),
+        (text.index("  oracle-cmdcomp:\n"), "          PERF_PREBUILT=1 tools/run-perf-cmdcomp --trials 100\n", "          true\n"),
+    ):
         assert old in text[start:], old
         broken = text[:start] + text[start:].replace(old, new, 1)
         try:
             validate(broken)
         except AssertionError:
+            refused += 1
             continue
-        raise AssertionError("control accepted regression: " + old)
+        raise AssertionError("control accepted regression: " + new[:80])
     # yw13s's controls: fuzz_panes back beside fuzz_cmdparse on linux, and
     # the harness build's step cap back at 60.
     for old, new in (
@@ -239,6 +273,7 @@ def main():
         try:
             validate(broken)
         except AssertionError:
+            refused += 1
             continue
         raise AssertionError("control accepted regression: " + old)
     start = text.index("  oracle-cmdcomp:\n")
@@ -248,23 +283,25 @@ def main():
     try:
         validate(broken)
     except AssertionError:
-        pass
+        refused += 1
     else:
         raise AssertionError("control accepted regression: the harness build's cap at 60")
     # The macOS harness build's cap back at the 90 that cut run 46472843250
     # (yew#144's control put it back at 60); yew#145: the scale removed.
-    old = "        if: matrix.port && runner.os == 'macOS'\n        timeout-minutes: 150\n"
-    assert old in text, old
-    controls = [text.replace(old, old.replace("150", "90"), 1),
+    start = text.index("  macos-cmdcomp:\n")
+    old = "      - name: build perf_cmdcomp harnesses (hard gate)\n        timeout-minutes: 150\n"
+    assert old in text[start:], old
+    controls = [text[:start] + text[start:].replace(old, old.replace("150", "90"), 1),
                 text.replace("        env:\n          YEW_PTY_QUIET_SCALE: 4\n", "", 1)]
     for broken in controls:
         assert broken != text
         try:
             validate(broken)
         except AssertionError:
+            refused += 1
             continue
         raise AssertionError("control accepted regression: the macOS cap at 90 or the quiet scale dropped")
-    print("macos-split-test: seven campaigns, six measurements, five added jobs, the measured caps and ten negative controls PASS")
+    print("macos-split-test: seven campaigns, six measurements, six added jobs, the measured caps and %d negative controls PASS" % refused)
 
 
 if __name__ == "__main__":
