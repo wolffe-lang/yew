@@ -5,14 +5,28 @@ The format follows Keep a Changelog; the port has no release yet.
 
 ## Unreleased
 
+### The macOS perf_cmdcomp harness build is a job of its own (2026-12-01)
+
+- The oracle's macOS leg no longer builds the perf_cmdcomp harnesses. A new
+  job, `macos-cmdcomp`, builds them where that leg runs, still a hard gate
+  with the 150-minute step cap, and hands the port's harness to
+  `macos-perf` by artifact; `macos-perf` waits for it and checks the
+  harness is this head's. The leg ran 284 minutes with the build cut at
+  90, past the 30 % margin `ci/legs-test.py` holds under its 333; without
+  the build it took 187.6 to 193.8 minutes on four runs. A trunk push
+  leaves the leg only when its harness job was green too.
+
 ### The macOS perf_cmdcomp harness build gets 150 minutes (2026-11-30)
 
 - The oracle's macOS leg gives `build perf_cmdcomp harnesses (hard gate)`
   150 minutes instead of 90. On the hosted runner the build took 62.5 and
-  68.6 minutes under wolf 0.2.36 and was cut at 90 under 0.2.42; on a Mac
-  it took 44.3 and 42.1 minutes, so the newer compiler is not the slower
-  one. The gate and what it builds are unchanged. `ci/macos-split-test.py`
-  holds the cap 30 % over the cut 90, and its control puts it back at 90.
+  68.6 minutes under wolf 0.2.36 and was cut at 90 under 0.2.42. On a Mac
+  it took 44.3 and 42.1 minutes, and on the hosted jobs the editor's and
+  demo_paint's release builds did not slow, so 0.2.42 builds this harness
+  more slowly on the hosted runner alone, for a reason not known; CI's
+  compiler memory record shows no memory pressure. The gate and what it
+  builds are unchanged. `ci/macos-split-test.py` holds the cap 30 % over
+  the cut 90, and its control puts it back at 90.
 
 ### Preserve snapshot ownership when saving to a new name (2026-11-29)
 
