@@ -332,7 +332,7 @@ def main(argv=None):
     if enforce not in ("0", "1") or not 0 < percent <= 100:
         parser.error("expected ENFORCE=0|1 and LIMIT_PERCENT in 1..100")
     matrix = json.loads(args.matrix)
-    expected = args.job in {"port", "unit", "macos-unit", "fuzz", "oracle", "oracle-cmdcomp", "macos-fuzz", "macos-perf", "collector"}
+    expected = args.job in {"port", "unit", "macos-unit", "fuzz", "oracle", "oracle-cmdcomp", "macos-cmdcomp", "macos-fuzz", "macos-perf", "collector"}
     if args.job == "oracle" and matrix.get("port") is False:
         expected = False
     # The editor perf family restores the macOS oracle leg's builds; it builds nothing.
