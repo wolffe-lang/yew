@@ -5,6 +5,20 @@ The format follows Keep a Changelog; the port has no release yet.
 
 ## Unreleased
 
+### The toolchain fetch tries a server's passing error again (2026-12-01)
+
+- `tools/fetch-toolchain` downloads each archive through `fetch_download`
+  (`tools/lib-fetch.sh`), at most three times, waiting 10 s and then 30 s.
+  GitHub's release download answered HTTP 618, a status curl's own retry
+  does not count, and one such answer failed a CI job at the fetch. A 4xx
+  answer (but 408 and 429) is still a refusal and is not tried again; any
+  other failure is. A refusal or the last failure ends with a FETCH-FAILURE
+  line naming the URL and why, and leaves no file. The digest check after
+  the download is unchanged, so a retried archive is staged only if it is
+  the pinned one. `tools/check-fetch-retry` runs the download against a
+  loopback server (618 then the archive, 503 then the archive, 618 every
+  time, 404), and the legs job runs it.
+
 ### The macOS perf_cmdcomp harness build gets 150 minutes (2026-11-30)
 
 - The oracle's macOS leg gives `build perf_cmdcomp harnesses (hard gate)`
