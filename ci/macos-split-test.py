@@ -217,7 +217,7 @@ def main():
     # (twice per run), and the moved 2x gate dropped from oracle-cmdcomp.
     cmd_start = text.index("  oracle-cmdcomp:\n")
     linux_controls = [
-        (0, "        if: matrix.port && runner.os == 'macOS'\n        timeout-minutes: 90\n", "        if: matrix.port\n        timeout-minutes: 90\n"),
+        (0, "        if: matrix.port && runner.os == 'macOS'\n        timeout-minutes: 150\n", "        if: matrix.port\n        timeout-minutes: 150\n"),
         (cmd_start, "          PERF_PREBUILT=1 tools/run-perf-cmdcomp --trials 100\n", "          true\n"),
     ]
     for start, old, new in linux_controls:
@@ -251,10 +251,11 @@ def main():
         pass
     else:
         raise AssertionError("control accepted regression: the harness build's cap at 60")
-    # yew#144: the macOS harness build's cap back at 60; yew#145: the scale removed.
-    old = "        if: matrix.port && runner.os == 'macOS'\n        timeout-minutes: 90\n"
+    # The macOS harness build's cap back at the 90 that cut run 46472843250
+    # (yew#144's control put it back at 60); yew#145: the scale removed.
+    old = "        if: matrix.port && runner.os == 'macOS'\n        timeout-minutes: 150\n"
     assert old in text, old
-    controls = [text.replace(old, old.replace("90", "60"), 1),
+    controls = [text.replace(old, old.replace("150", "90"), 1),
                 text.replace("        env:\n          YEW_PTY_QUIET_SCALE: 4\n", "", 1)]
     for broken in controls:
         assert broken != text
@@ -262,7 +263,7 @@ def main():
             validate(broken)
         except AssertionError:
             continue
-        raise AssertionError("control accepted regression: the macOS cap at 60 or the quiet scale dropped")
+        raise AssertionError("control accepted regression: the macOS cap at 90 or the quiet scale dropped")
     print("macos-split-test: seven campaigns, six measurements, five added jobs, the measured caps and ten negative controls PASS")
 
 
