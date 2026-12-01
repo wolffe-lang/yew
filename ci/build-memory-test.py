@@ -312,7 +312,8 @@ def no_build_families(work):
              ("oracle", {"os": "ubuntu-24.04-arm", "port": False}, "no-explicit-wolf-builds", 0),
              ("macos-perf", {"family": "editor"}, "no-explicit-wolf-builds", 0),
              ("macos-perf", {"family": "components"}, "not-run", 1),
-             ("unit", {"shard": 1}, "not-run", 1))
+             ("unit", {"shard": 1}, "not-run", 1),
+             ("macos-cmdcomp", None, "not-run", 1))
     env = {"PATH": os.environ["PATH"], "HOME": str(work), "LANG": "C.UTF-8",
            "YEW_BUILD_MEMORY_ENFORCE": "1", "YEW_BUILD_MEMORY_LIMIT_PERCENT": "85"}
     for index, (job, matrix, state, code) in enumerate(cases):
@@ -338,7 +339,7 @@ WORKFLOWS = {
     ".github/workflows/toyvm.yml": "dd36e8c9db62dfe80a252f6a064524b528762d0a48646984fbca54a7d70dd89f",
     ".github/workflows/float-hosts.yml": "73ee4db9283aedc1c4c782dbbd1320a5f29305e1fb612410be013278c4347373",
 }
-JOBS = {"port", "unit", "macos-unit", "fuzz", "checked-cases", "oracle", "oracle-cmdcomp", "macos-fuzz", "macos-perf"}
+JOBS = {"port", "unit", "macos-unit", "fuzz", "checked-cases", "oracle", "oracle-cmdcomp", "macos-cmdcomp", "macos-fuzz", "macos-perf"}
 
 
 def workflow_workload(text):
