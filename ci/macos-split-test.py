@@ -64,8 +64,12 @@ MEASURED = {
     ("macos-fuzz", "against-c-3"): 0.8 + 43.7,       # fuzz_panes, cut: a lower bound
 }
 # The macOS oracle leg builds the same harness (yew#144): 39 to 58 minutes on twelve
-# runs, and 60+ (cut) on trunk run 44206088511, so the cap must clear 58 by 30 %.
-MACOS_CMDCOMP_BUILD = 58.0
+# runs, and 60+ (cut) on trunk run 44206088511; 62.5 and 68.6 under wolf 0.2.36
+# (runs 46412853907, 46471983151), and 90+ (cut in codegen) under 0.2.42 (run
+# 46472843250), so the cap must clear 90 by 30 %. On a Mac the same build took
+# 44.3 minutes under 0.2.36 and 42.1 under 0.2.42: the hosted runner, not the
+# compiler, sets this figure.
+MACOS_CMDCOMP_BUILD = 90.0                           # cut: a lower bound
 CMDCOMP_BUILD = 60.2                                 # cut at the old 60: a lower bound
 
 
