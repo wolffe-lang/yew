@@ -5,6 +5,15 @@ The format follows Keep a Changelog; the port has no release yet.
 
 ## Unreleased
 
+### The macOS perf_cmdcomp harness build gets 150 minutes (2026-11-30)
+
+- The oracle's macOS leg gives `build perf_cmdcomp harnesses (hard gate)`
+  150 minutes instead of 90. On the hosted runner the build took 62.5 and
+  68.6 minutes under wolf 0.2.36 and was cut at 90 under 0.2.42; on a Mac
+  it took 44.3 and 42.1 minutes, so the newer compiler is not the slower
+  one. The gate and what it builds are unchanged. `ci/macos-split-test.py`
+  holds the cap 30 % over the cut 90, and its control puts it back at 90.
+
 ### Preserve snapshot ownership when saving to a new name (2026-11-29)
 
 - Save As keeps the destination's temporary disk baseline with its own text
