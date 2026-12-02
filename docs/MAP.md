@@ -1376,6 +1376,12 @@ own. Any changed C golden is separately listed and pinned in
     skipped at restore without being logged as dropped (C logs it), and
     `active_tab` names a written record past the record cap too. The
     state file stays C's byte for byte below that cap.
+  - `self_word` reads a word's leading unquoted `~`, `$HOME` or
+    `${HOME}` (then `/` or the word's end) as the home directory when
+    HOME is absolute, so `:!yew ~/notes.md` opens here; C's reading
+    (`shell.c:320-384`) refuses every expansion. `~user` and any other
+    variable are still refused by name. Rows: the nested-open test's
+    case 10 and the pty row's `home` case.
 
 - **An Insert run's undo group stays on its buffer** (yew#128,
   `src/edit/ed.lu`, `invoke.lu`). A plain click on another tab or pane
@@ -1434,3 +1440,33 @@ own. Any changed C golden is separately listed and pinned in
   name is the tab's: a tab restored from workspace state is named relative
   to the workspace root, as C names it (`tabs.c:309`); until this the port
   named it by its full path. Rows: `src/edit_restore_name_test.lu`.
+
+- **Paths at a learned subcommand slot, and yew's own completion spec**
+  (`src/edit/cmdcomp_shell.lu`, `src/edit/cmdcomp.lu`,
+  `runtime/completions/yew.fl`). A command with no spec is learned from
+  its `--help`; where that help lists subcommands, C offers the
+  subcommands alone at the slot (`cmdcomp.c:2559-2570`). A tool may take
+  a file there too (clap's `[FILE] [COMMAND]`; yew beside `yew fl`), so
+  the port offers the paths as well, for any stem not starting with `-`.
+  They rank after the subcommands whatever their score: a port-only
+  `after` flag on a completion item, compared first in `item_less`
+  (`filter_item_cmp`, `cmdcomp.c:3403-3422`) and false on every row C
+  has, so every other menu keeps C's order. This is a difference from C
+  by decision, and it moves three of C's checks:
+  - the golden `s57_25_help_subcommands`, which plants `bu-notes.txt`
+    beside the learned `build`, is a stated divergence in
+    `tools/goldens-divergences.txt` with the port's snapshot;
+  - the port of `test_comphelp.c:892-944`
+    (`t_comphelp_descends_only_into_listed_subcommands`) asserted the
+    menu at `tool auth ` holds the two subcommands alone; it now asserts
+    login and logout first, by name, then exactly the workspace's visible
+    entries, each a path;
+  - the same port's 57.32 §3 (`test_comphelp.c:1411-1459`,
+    `t_comphelp_relative_word_follows_the_effective_directory`) asserted
+    the plan at `cd sub && ./tool ` was `sub`; it is now `sub+path`.
+
+  yew ships a spec for itself (C ships none), so `:!yew` completes its
+  subcommands and a path operand without asking `yew --help`, whose
+  layout the learner misreads. It is an additive runtime asset, embedded
+  like the others. Rows: the comphelp test's two port cases, the
+  shipped-spec validation and editing-row's `comp-*` cases.
