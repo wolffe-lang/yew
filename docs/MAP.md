@@ -1434,3 +1434,12 @@ own. Any changed C golden is separately listed and pinned in
   name is the tab's: a tab restored from workspace state is named relative
   to the workspace root, as C names it (`tabs.c:309`); until this the port
   named it by its full path. Rows: `src/edit_restore_name_test.lu`.
+
+- **Ghostty's TERM takes 24-bit colour** (`src/term/tty.lu`). sagitta's
+  truecolor detector (`tty.c:964-1002`) knows the TERM prefixes `ghostty`
+  and `xterm-kitty`, but Ghostty sets `TERM=xterm-ghostty`. Locally its
+  COLORTERM and TERM_PROGRAM answer first; over ssh only TERM arrives, so
+  the C editor draws at the sixteen-colour tier there. Here `xterm-ghostty`
+  is a truecolor prefix too, and `YEW_TRUECOLOR=0` still forces it off.
+  Rows: `src/term_tty_test.lu` (`t_port_tty_truecolor_ghostty`) and the
+  theme matrix's `ghostty-truecolor` case (`tests/theme16/matrix.py`).
