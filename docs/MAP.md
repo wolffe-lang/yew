@@ -1470,3 +1470,12 @@ own. Any changed C golden is separately listed and pinned in
   layout the learner misreads. It is an additive runtime asset, embedded
   like the others. Rows: the comphelp test's two port cases, the
   shipped-spec validation and editing-row's `comp-*` cases.
+
+- **Ghostty's TERM takes 24-bit colour** (`src/term/tty.lu`). sagitta's
+  truecolor detector (`tty.c:964-1002`) knows the TERM prefixes `ghostty`
+  and `xterm-kitty`, but Ghostty sets `TERM=xterm-ghostty`. Locally its
+  COLORTERM and TERM_PROGRAM answer first; over ssh only TERM arrives, so
+  the C editor draws at the sixteen-colour tier there. Here `xterm-ghostty`
+  is a truecolor prefix too, and `YEW_TRUECOLOR=0` still forces it off.
+  Rows: `src/term_tty_test.lu` (`t_port_tty_truecolor_ghostty`) and the
+  theme matrix's `ghostty-truecolor` case (`tests/theme16/matrix.py`).
