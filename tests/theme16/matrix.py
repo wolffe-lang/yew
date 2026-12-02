@@ -48,6 +48,10 @@ def main():
                                 '--style-mode', 'observe']),
         ('auto-truecolor', ['--env', 'YEW_COLORS=truecolor',
                            '--reference', str(root / 'reference-truecolor/receipt.json')]),
+        # Ghostty over ssh: only TERM=xterm-ghostty arrives (no COLORTERM,
+        # no TERM_PROGRAM); the editor draws the truecolor document.
+        ('ghostty-truecolor', ['--term', 'xterm-ghostty',
+                               '--reference', str(root / 'reference-truecolor/receipt.json')]),
     ]
     results = []
     for name, flags in cases:
