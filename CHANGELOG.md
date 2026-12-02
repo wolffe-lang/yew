@@ -5,6 +5,30 @@ The format follows Keep a Changelog; the port has no release yet.
 
 ## Unreleased
 
+### Insert's Alt+Right, openers in comments and strings, Ghostty over ssh (2026-12-02)
+
+- In Insert, Alt+Right moves one word right when no shadow suggestion
+  shows, as the C editor's accept-or-word does. Its handler was not
+  ported, so the key refused itself; at a console that sends CSI 1;3C for
+  Alt+Right it did nothing while Alt+Left worked. The dispatch keeps the
+  accepting half for when shadows are ported, as Alt+Down's does.
+- An opener typed in a comment or in an unfinished string is inserted
+  alone, as the C editor does (yew#186). The pairs guard now asks the
+  buffer's syntax state, settled for the caret's line, whether the caret
+  is in a string or comment span; with no syntax state it pairs as
+  before. The block units' own syntax questions are unchanged.
+- `TERM=xterm-ghostty` takes 24-bit colour. Ghostty sets that TERM, and
+  over ssh it is all that arrives (COLORTERM and TERM_PROGRAM stay on the
+  client), so the editor drew at the sixteen-colour tier there. This is a
+  stated difference from the C editor, whose TERM list names `ghostty`
+  alone.
+- Rows: `tools/editing-row` cases `alt-word-right-csi`, `alt-word-left-csi`,
+  `alt-word-right-meta-f`, `pair-in-comment-py`, `-lu`, `-sh`,
+  `pair-in-string-py`, `-lu` and `pair-in-code-py`;
+  `src/edit_editing_ergonomics_test.lu` cases 16 to 18;
+  `src/term_tty_test.lu`'s `t_port_tty_truecolor_ghostty`; and the theme
+  matrix's `ghostty-truecolor` case.
+
 ### A restored tab is named as an opened one; the restore prompt keeps its answers (2026-11-30)
 
 - A tab restored from workspace state was named by its full path, so the
