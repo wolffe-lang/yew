@@ -53,7 +53,8 @@ def unliteral(text):
 def check_assets(blob_path):
     receipt = json.loads((HERE / 'runtime-assets.json').read_text())
     unchanged = receipt['unchanged']
-    expected = set(unchanged) | {'init.fl', 'themes/quiver-16.fl'}
+    # Additive port assets: the sixteen-colour theme and yew's own completion spec.
+    expected = set(unchanged) | {'init.fl', 'themes/quiver-16.fl', 'completions/yew.fl'}
     blob = blob_path.read_text()
     constants = dict(re.findall(r'const (RUNTIME_FILE_[0-9]+): str = """\n(.*?)"""', blob, re.S))
     arms = re.findall(r'"([^"]+)" => \(true, (RUNTIME_FILE_[0-9]+)\)', blob)
