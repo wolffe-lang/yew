@@ -5,6 +5,29 @@ The format follows Keep a Changelog; the port has no release yet.
 
 ## Unreleased
 
+### `:!yew` completes files and opens `~/` paths (2026-12-02)
+
+- A command learned from its --help that lists subcommands now offers
+  paths at its subcommand slot too, after the subcommands. A tool that
+  takes a file or a command at one place (clap's "[FILE] [COMMAND]") then
+  completes both. The paths rank after the subcommands. This is a
+  deliberate difference from the C editor, which offers the subcommands
+  alone: its golden `s57_25_help_subcommands` is stated as a divergence
+  with the port's snapshot. The port of its `test_comphelp.c` now
+  expects the paths after the two subcommands in its §4 menu, and
+  `sub+path` as the 57.32 §3 plan.
+- yew ships a completion spec for itself, `runtime/completions/yew.fl`:
+  its flags, its subcommands and a file operand. `:!yew sr<Tab>`
+  completes `src/` and `:!yew sy<Tab>` completes `syn`, and no
+  `yew --help` runs.
+- `:!yew ~/notes.md`, `:!yew $HOME/notes.md` and `:!yew ${HOME}/notes.md`
+  open the file in this editor. They were refused with "the shell would
+  expand". `~user`, other variables and a quoted "$HOME" are still
+  refused by name.
+- Rows: the comphelp test's two port cases, the nested-open test's
+  case 10 and its pty row's `home` case, and editing-row's four `comp-*`
+  cases.
+
 ### The pin to wolf 0.2.42 / lupin 0.1.63 (2026-11-30)
 
 - The pin moves to wolf 0.2.42 / lupin 0.1.63 and the bundled wolf-std
