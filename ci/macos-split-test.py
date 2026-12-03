@@ -73,10 +73,8 @@ MEASURED = {
 # The macOS oracle leg builds the same harness (yew#144): 39 to 58 minutes on twelve
 # runs, and 60+ (cut) on trunk run 44206088511; 62.5 and 68.6 under wolf 0.2.36
 # (runs 46412853907, 46471983151), and 90+ (cut in codegen) under 0.2.42 (run
-# 46472843250), so the cap must clear 90 by 30 %. On a Mac the same build took
-# 44.3 minutes under 0.2.36 and 42.1 under 0.2.42, and on the hosted jobs the
-# editor's and demo_paint's release builds did not slow: 0.2.42 builds this
-# harness more slowly on the hosted runner alone, for a reason not known.
+# 46472843250), so the cap must clear 90 by 30 %. The next 0.2.42 run took 60.8
+# (run 46553699086): one slow run, cause not known (wolffe-lang/wolf-lang#1266).
 MACOS_CMDCOMP_BUILD = 90.0                           # cut: a lower bound
 CMDCOMP_BUILD = 60.2                                 # cut at the old 60: a lower bound
 
