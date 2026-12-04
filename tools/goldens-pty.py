@@ -4,6 +4,13 @@
 This runner treats the prepared oracle checkout as read-only. Only divergent
 cases run in a shadow cwd, whose golden entries point at the port's snapshots.
 Every other case runs in the original oracle cwd against the original C golden.
+
+An approved exit divergence (tools/goldens-exit-divergences.txt) is a case
+whose frame is C's but whose last mode the port leaves by other keys: it runs
+alone in the original cwd, C's own snapshot comparison unchanged, with
+YEW_PTY_EXIT_KEYS set to the row's keys, which the pinned harness hook
+(tests/oracle-harness/exit-keys.json) sends before the case's quit helper.
+It must still exit cleanly within its budget. No other run sees the variable.
 """
 import hashlib
 import os
@@ -44,6 +51,33 @@ def entries(tree, listing):
         rows[case] = (ruling, path)
     return names, rows
 
+KEYS = re.compile(r"[a-z0-9+]+( [a-z0-9+]+)*")
+
+
+def exit_entries(tree, listing):
+    """The exit-divergence rows: case, approved reason, C golden sha256, the
+    port's keys (harness key names, sent before the case's quit helper)."""
+    rows = {}
+    if listing is None or not Path(listing).is_file():
+        return rows
+    names = set(re.findall(r"^\s*C\(([a-z0-9_]+),", (tree / "tests/pty/registry.c").read_text(), re.M))
+    for n, line in enumerate(Path(listing).read_text().splitlines(), 1):
+        if not line.strip() or line.startswith("#"): continue
+        fields = line.split("\t")
+        if len(fields) != 4: raise ValueError(f"{listing}:{n}: expected four tab-separated fields")
+        case, ruling, sha, keys = fields
+        if case not in names or case in rows: raise ValueError(f"invalid/duplicate exit divergence {case}")
+        if not ruling.startswith("approved: ") or not authorization_valid(ruling):
+            raise ValueError(f"invalid authorization for exit divergence {case}")
+        if not KEYS.fullmatch(keys): raise ValueError(f"invalid port keys for exit divergence {case}")
+        golden = tree / f"tests/pty/goldens/{case}.golden"
+        actual = hashlib.sha256(golden.read_bytes()).hexdigest()
+        if not re.fullmatch(r"[0-9a-f]{64}", sha) or actual != sha:
+            raise ValueError(f"C golden changed for {case}: expected {sha}, got {actual}; re-evaluate exit divergence")
+        rows[case] = (ruling, keys)
+    return rows
+
+
 def shadow(tree, out, rows):
     if out.exists(): shutil.rmtree(out)
     out.mkdir(parents=True)
@@ -59,19 +93,30 @@ def shadow(tree, out, rows):
         (out / "tests/pty/goldens" / item.name).symlink_to(replacement[1] if replacement else item)
     return out
 
-def run(tree, binary, demo, filt, excluded, listing):
+def run(tree, binary, demo, filt, excluded, listing, exit_listing=None):
     names, rows = entries(tree, listing)
+    exits = exit_entries(tree, exit_listing)
+    both = rows.keys() & exits.keys()
+    if both: raise ValueError("a case is both a frame and an exit divergence: " + ", ".join(sorted(both)))
     selected = {name for name in names if filt in name and name not in excluded}
     if not selected: raise ValueError("filter selected no cases")
     env = dict(os.environ, YEW_PTY_BUDGET_MS="1350000", YEW_PTY_CASE_BUDGET_MS="20000")
-    # The harness never updates a snapshot, including through inherited env.
+    # The harness never updates a snapshot, including through inherited env,
+    # and sends exit keys only for a case the exit table names.
     env.pop("YEW_PTY_UPDATE", None)
+    env.pop("YEW_PTY_EXIT_KEYS", None)
     cmd = [str(tree / "build/pty_runner"), "--demo", demo, "--yew", binary]
     status = 0
-    normal = selected - rows.keys()
+    normal = selected - rows.keys() - exits.keys()
     if normal:
-        env.update(YEW_PTY_FILTER=filt, YEW_PTY_EXCLUDE=",".join(sorted(excluded | rows.keys())))
+        env.update(YEW_PTY_FILTER=filt, YEW_PTY_EXCLUDE=",".join(sorted(excluded | rows.keys() | exits.keys())))
         status |= subprocess.run(cmd, cwd=tree, env=env).returncode
+    for case in sorted(selected & exits.keys()):
+        ruling, keys = exits[case]
+        one = dict(env, YEW_PTY_FILTER=case, YEW_PTY_EXCLUDE=",".join(sorted(names - {case})),
+                   YEW_PTY_EXIT_KEYS=keys)
+        status |= subprocess.run(cmd, cwd=tree, env=one).returncode
+        print(f"DIVERGES-EXIT case={case} reason={ruling}", flush=True)
     divergent = selected & rows.keys()
     if divergent:
         cwd = shadow(tree, ROOT / "target/oracle/divergent-pty", rows)
@@ -85,7 +130,8 @@ def run(tree, binary, demo, filt, excluded, listing):
 if __name__ == "__main__":
     try:
         tree, binary, demo, filt, exclude = sys.argv[1:]
-        sys.exit(run(Path(tree).resolve(), binary, demo, filt, set(filter(None, exclude.split(","))), ROOT / "tools/goldens-divergences.txt"))
+        sys.exit(run(Path(tree).resolve(), binary, demo, filt, set(filter(None, exclude.split(","))),
+                     ROOT / "tools/goldens-divergences.txt", ROOT / "tools/goldens-exit-divergences.txt"))
     except (ValueError, OSError) as error:
         print(f"goldens: divergence configuration error: {error}", file=sys.stderr)
         sys.exit(2)
