@@ -102,4 +102,115 @@ class Divergences(unittest.TestCase):
         with patch.object(harness.subprocess, "run", return_value=type("Result", (), {"returncode": 1})()):
             self.assertEqual(harness.run(self.tree, "port", "demo", "plain", set(), self.listing), 1)
 
+
+class ExitDivergences(unittest.TestCase):
+    """An approved exit divergence: C's own snapshot comparison runs as is and
+    the case then quits through its C helper, with the row's port keys sent
+    first by the pinned harness hook (YEW_PTY_EXIT_KEYS)."""
+
+    def setUp(self):
+        target = PROJECT / "target"
+        target.mkdir(exist_ok=True)
+        self.tmp = tempfile.TemporaryDirectory(prefix="exit-divergence-test-", dir=target)
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        harness.ROOT = self.root
+        self.tree = self.root / "oracle"
+        for d in ("tests/pty/goldens", "build"):
+            (self.tree / d).mkdir(parents=True)
+        (self.tree / "tests/pty/registry.c").write_text(" C(plain, x)\n C(exits, y)\n C(exits_wide, z)\n")
+        self.cgold = self.tree / "tests/pty/goldens/exits.golden"
+        self.cgold.write_text("C frame\n")
+        for n in ("plain", "exits_wide"):
+            (self.tree / f"tests/pty/goldens/{n}.golden").write_text(n + "\n")
+        self.frames = self.root / "divergences.txt"
+        self.frames.write_text("")
+        self.exits = self.root / "exit-divergences.txt"
+        self.reason = "approved: Esc returns to the mode H was entered from (owner ruling on highlight mode)"
+        self.row = "exits\t" + self.reason + "\t" + hashlib.sha256(self.cgold.read_bytes()).hexdigest() + "\tesc\n"
+        self.exits.write_text(self.row)
+
+    def runner(self, verdicts):
+        calls = []
+        def run(cmd, cwd, env):
+            calls.append((cwd, dict(env)))
+            return type("Result", (), {"returncode": verdicts(env)})()
+        return calls, run
+
+    def test_listed_case_runs_alone_with_its_keys_in_the_original_tree(self):
+        calls, run = self.runner(lambda env: 0)
+        output = io.StringIO()
+        with patch.object(harness.subprocess, "run", side_effect=run), patch.dict(os.environ, YEW_PTY_EXIT_KEYS="stale"), contextlib.redirect_stdout(output):
+            self.assertEqual(harness.run(self.tree, "port", "demo", "", set(), self.frames, self.exits), 0)
+        self.assertEqual(len(calls), 2)
+        plain, listed = calls
+        self.assertEqual(plain[0], self.tree)
+        self.assertNotIn("YEW_PTY_EXIT_KEYS", plain[1])
+        self.assertIn("exits", plain[1]["YEW_PTY_EXCLUDE"].split(","))
+        self.assertEqual(listed[0], self.tree)
+        self.assertEqual(listed[1]["YEW_PTY_FILTER"], "exits")
+        self.assertEqual(listed[1]["YEW_PTY_EXIT_KEYS"], "esc")
+        self.assertIn("exits_wide", listed[1]["YEW_PTY_EXCLUDE"].split(","))
+        self.assertNotIn("YEW_PTY_UPDATE", listed[1])
+        self.assertIn("DIVERGES-EXIT case=exits reason=" + self.reason, output.getvalue())
+        self.assertEqual(self.cgold.read_text(), "C frame\n")
+
+    def test_a_changed_frame_still_fails(self):
+        # C's own comparison runs before the quit: a frame off C's golden is
+        # the runner's red, whatever the keys do.
+        calls, run = self.runner(lambda env: 1 if env.get("YEW_PTY_FILTER") == "exits" else 0)
+        with patch.object(harness.subprocess, "run", side_effect=run), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(harness.run(self.tree, "port", "demo", "exits", set(), self.frames, self.exits), 1)
+
+    def test_port_keys_that_do_not_exit_fail_as_a_timeout(self):
+        self.exits.write_text(self.row.replace("\tesc\n", "\tright\n"))
+        calls, run = self.runner(lambda env: 1 if env.get("YEW_PTY_EXIT_KEYS") == "right" else 0)
+        with patch.object(harness.subprocess, "run", side_effect=run), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(harness.run(self.tree, "port", "demo", "exits", set(), self.frames, self.exits), 1)
+        self.assertEqual(calls[-1][1]["YEW_PTY_EXIT_KEYS"], "right")
+
+    def test_unlisted_case_keeps_c_force_quit(self):
+        self.exits.write_text("")
+        calls, run = self.runner(lambda env: 0)
+        with patch.object(harness.subprocess, "run", side_effect=run), patch.dict(os.environ, YEW_PTY_EXIT_KEYS="esc"), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(harness.run(self.tree, "port", "demo", "", set(), self.frames, self.exits), 0)
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("YEW_PTY_EXIT_KEYS", calls[0][1])
+
+    def test_changed_c_golden_is_fatal(self):
+        self.cgold.write_text("new C frame\n")
+        with self.assertRaisesRegex(ValueError, "C golden changed for exits"):
+            harness.exit_entries(self.tree, self.exits)
+
+    def test_rows_are_refused_when_malformed(self):
+        bad = {
+            "unknown case": self.row.replace("exits\t", "typo\t", 1),
+            "duplicate": self.row * 2,
+            "empty reason": self.row.replace(self.reason, "approved: "),
+            "no keys": self.row.replace("\tesc\n", "\t\n"),
+            "odd keys": self.row.replace("\tesc\n", "\tesc;rm\n"),
+            "three fields": self.row.replace("\tesc\n", "\n"),
+        }
+        for what, text in bad.items():
+            with self.subTest(what=what):
+                self.exits.write_text(text)
+                with self.assertRaises(ValueError):
+                    harness.exit_entries(self.tree, self.exits)
+
+    def test_a_case_cannot_be_both_a_frame_and_an_exit_divergence(self):
+        snap = self.root / "tests/divergences/exits.golden"
+        snap.parent.mkdir(parents=True)
+        snap.write_text("port frame\n")
+        self.frames.write_text("exits\truling #135\ttests/divergences/exits.golden\t" + hashlib.sha256(self.cgold.read_bytes()).hexdigest() + "\n")
+        with patch.object(harness.subprocess, "run", return_value=type("Result", (), {"returncode": 0})()), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, "both"):
+                harness.run(self.tree, "port", "demo", "", set(), self.frames, self.exits)
+
+    def test_the_checked_in_table_names_the_one_approved_exit(self):
+        listing = PROJECT / "tools/goldens-exit-divergences.txt"
+        rows = [l.split("\t") for l in listing.read_text().splitlines() if l.strip() and not l.startswith("#")]
+        self.assertEqual([r[0] for r in rows], ["s17_h_c_extends_by_character"])
+        self.assertEqual(rows[0][1], "approved: Esc returns to the mode H was entered from (owner ruling on highlight mode)")
+        self.assertEqual(rows[0][3], "esc")
+
 if __name__ == "__main__": unittest.main()
