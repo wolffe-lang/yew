@@ -5,6 +5,39 @@ The format follows Keep a Changelog; the port has no release yet.
 
 ## Unreleased
 
+### Escape leaves H for the mode you were in; Ctrl+C, X and V use yew's register (2026-12-04)
+
+- Escape in Highlight mode now returns to the mode Highlight was entered
+  from (Insert, Word, Block or Line), however it was entered: `h`, Alt+h,
+  Shift with an arrow, a command, a drag or a double click. It used to go
+  to Line mode every time, so a selection made while typing ended the
+  typing. Entering Highlight again while already in it keeps the first
+  mode, and the command line opened from Highlight closes back into it.
+- Ctrl+C, Ctrl+X and Ctrl+V, and the context menu's Cut, Copy and Paste,
+  now use the editor's own register (the new commands `ed.sel.copy`,
+  `ed.sel.cut` and `ed.sel.paste`), so copy and paste work with no system
+  clipboard tool and over ssh. Copy and cut still also send the text to the
+  system clipboard when one answers. A cut or a paste over a selection
+  returns to the mode Highlight was entered from. The system clipboard
+  stays available by name (`ed.clip.copy`, `ed.clip.cut`, `ed.clip.paste`),
+  and the command line keeps its system clipboard keys.
+- These are deliberate differences from the C editor, which always leaves
+  Highlight for Line mode and binds these keys to the system clipboard. A
+  macro that records one of the new commands writes its word (`sel_copy`,
+  `sel_cut`, `sel_paste`), which the C editor and older builds refuse to
+  load, as with `Hw`.
+- One of the C editor's PTY goldens, `s17_h_c_extends_by_character`, ends in
+  Highlight entered from Insert, and its quit helper sends one Escape before
+  `:`. Its frame is unchanged; it is now the one approved exit divergence
+  (`tools/goldens-exit-divergences.txt`): an extra Escape is sent before the
+  helper through a pinned edit of the copied test harness, inert for every
+  other case, and the case must still match C's golden and exit cleanly.
+- `src/edit_hmode_test.lu` and `src/edit_sel_actions_test.lu` hold each
+  entry path and each command; `tools/editing-row` now runs six of the
+  selection contracts in `tests/selection/run.py` (Escape back to Insert,
+  Word and Block, a cut that stays in Insert, and a copy or cut pasted back
+  with no system clipboard).
+
 ### A recording begun in H keeps H (2026-11-30)
 
 - A macro recorded while H was selecting over a unit (word, block, line, or
