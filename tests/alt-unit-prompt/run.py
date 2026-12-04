@@ -94,6 +94,10 @@ def row(binary,runtime,out,mode,via,command='move.unit.home_alt',wire=ALT_LEFT,t
             # mode through Escape before inserting X. Do not hide its state.
             if after['mode']=='E-or-overlay':take('cancel-refused-prompt',ESC)
             take('collapse-to-L',ESC)
+            if mode=='H' and snapshot(vt,y,x)['mode']=='W':
+                # Escape in H returns to the mode H was entered from (W
+                # here); one more Escape leaves W for L.
+                take('collapse-W-to-L',ESC)
             collapsed=snapshot(vt,y,x)
             if collapsed['mode']!='L' or collapsed['caret'][0]!=0:
                 raise Infra('could not collapse to L for saved-byte witness')
