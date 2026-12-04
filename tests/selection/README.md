@@ -5,6 +5,11 @@ not a green feature gate: the current editor is expected to fail several rows.
 Do not add them to the default passing suite or treat a failure as an expected
 success. Each implementation stage can adopt its rows when it fixes them.
 
+Adopted so far: `escape-origin-I`, `escape-origin-W`, `escape-origin-B`,
+`cut-origin-I`, `copy-internal-paste` and `cut-internal-paste` run in
+`tools/editing-row`'s full run (`--case selection-adopted-rows` alone), and
+the observer's `--self-test` in its `--selftest`. Every other row stays held.
+
 Run from any directory with an explicit binary, matching runtime, and a new
 output directory:
 
