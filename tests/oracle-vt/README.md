@@ -24,10 +24,11 @@ digests before compiling, as well as pinning the checked-in edit specification.
 A deliberate acceptance-drop plant has a different derived C-file digest and
 must have its own rig pin. Do not relax the production pin to run a plant.
 
-The same tool applies a second specification, the harness's read after the
-reap (`tests/oracle-harness/`, yew#124), to `tests/pty/harness.c` alone. It
-saves that file's digest in `target/oracle/harness.sha256`; this file's pins
-in `vt.sha256` do not change.
+The same tool applies the harness's two specifications, in order, to
+`tests/pty/harness.c` alone (`tests/oracle-harness/`): the read after the
+reap (yew#124), then the exit keys of an approved exit divergence. It saves
+that file's digest in `target/oracle/harness.sha256`; this file's pins in
+`vt.sha256` do not change.
 
 ## Protocol and state
 

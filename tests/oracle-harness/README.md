@@ -37,3 +37,24 @@ the cases in `tests/pty/registry.c` and every golden are unchanged.
 tools/oracle --prepare-only --jobs 2
 python3 -I tools/oracle-vt-test.py
 ```
+
+## Exit keys for an approved exit divergence
+
+`exit-keys.json` changes `ptc_allow_restore` alone, which every quit helper in
+`tests/pty/registry.c` (`force_quit`, `quit_editor_cleanly` and the others)
+calls first. When `YEW_PTY_EXIT_KEYS` is set, the harness sends those keys to
+the editor and settles, once for each spawned editor (the runner runs every
+case twice, each with its own editor, and compares the two); then the
+helper's own keys run unchanged. Unset or empty, the function is C's.
+
+`tools/goldens-pty.py` sets the variable only for a case named in
+`tools/goldens-exit-divergences.txt`, an approved difference in how a case's
+last mode is left: C's own snapshot comparison still runs, before the quit,
+against C's golden (pinned by digest in the row), and the case must still exit
+cleanly within its budget. Every other case runs with the variable removed.
+
+It applies on top of `restore-after-reap.json`: it names that specification in
+`applies_after` and pins the intermediate file's SHA256. `tools/oracle-vt.py`
+lists the two in that order (`HARNESS_CHAIN`) and refuses them out of order or
+off the intermediate pin; `tools/oracle-vt-test.py` checks that the adapted
+harness differs from the original inside `ptc_allow_restore` only.
