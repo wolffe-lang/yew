@@ -1207,7 +1207,8 @@ One paragraph each; yw01's is drafted in full
 What the port has that sagitta does not. Each is named here, in its
 command's help text and in its unit's header, and is held by rows of its
 own. Any changed C golden is separately listed and pinned in
-`tools/goldens-divergences.txt`.
+`tools/goldens-divergences.txt`, or, when only the keys that leave its last
+mode differ, in `tools/goldens-exit-divergences.txt`.
 
 - **A recording begun in H keeps H: the motion word `Hl`, `Hw`, `Hb`, `Hc`**
   (`src/fl/lex.lu`, `src/edit/motion_tab.lu`, `src/edit/record.lu`). The
@@ -1505,3 +1506,46 @@ own. Any changed C golden is separately listed and pinned in
   is a truecolor prefix too, and `YEW_TRUECOLOR=0` still forces it off.
   Rows: `src/term_tty_test.lu` (`t_port_tty_truecolor_ghostty`) and the
   theme matrix's `ghostty-truecolor` case (`tests/theme16/matrix.py`).
+- **Escape in H returns to the mode H was entered from** (`src/edit/mode.lu`,
+  `ed.lu`'s `h_origin`). sagitta's Esc law (`mode.c:130-175`) collapses an H
+  selection and then always enters L. Here H notes its origin when it is
+  entered from outside H (`h_origin_at_entry`): L, W, B or I, whichever the
+  user was in, by every entry path — the `h` keys, Shift+arrows, `ed.mode.enter
+  "H X"`, select all, a drag, a double or triple click. The origin is not the
+  unit H borrows (`h.from`): Shift and a drag borrow the char unit from every
+  mode, a double click W. Entering H again while in H, or from the prompt
+  opened in H, keeps the first origin; any other mode (E, F) gives L. Escape
+  in H collapses as C's does, then enters the origin. The Fletch spec's `esc`
+  row (§3, "return to L mode") is sagitta's and stays byte for byte: in this
+  port `esc` and the `)` closing `H( … )` are that Escape, so a replay
+  leaves H the way the recorded session did. `d`, `c`, the case and indent
+  actions and `ed.clip.*` still end in L. Rows: `src/edit_hmode_test.lu`
+  cases 13-18, and `tests/selection/run.py`'s `escape-origin-I`, `-W`, `-B`
+  through `tools/editing-row` (`selection-adopted-rows`). One C golden
+  moves, at its quit and not in its frame: `s17_h_c_extends_by_character`
+  enters H from Insert, and C's quit helper sends one Escape and then `:`,
+  which here would land in Insert. It is the one approved exit divergence
+  (`tools/goldens-exit-divergences.txt`): C's own snapshot comparison runs
+  unchanged, the row's port keys (Escape) are sent before the helper by a
+  pinned edit of the copied harness's `ptc_allow_restore`
+  (`tests/oracle-harness/exit-keys.json`, inert unless
+  `YEW_PTY_EXIT_KEYS` is set), and the case must still exit cleanly.
+- **Ctrl+C, Ctrl+X and Ctrl+V on yew's own register: `ed.sel.copy`,
+  `ed.sel.cut`, `ed.sel.paste`** (`src/edit/sel_actions.lu`,
+  `cmdtab_yew.lu`, `runtime/init.fl`, `ctxrows.lu`). sagitta binds these keys,
+  and its menu's Cut, Copy and Paste, to the system clipboard (`ed.clip.*`),
+  so with no clipboard tool, or over ssh, a paste fails. Here the defaults
+  in I and H, Ctrl+V in L, W and B, and the menu's three rows name three
+  commands on the unnamed register, which always answers. `ed.sel.copy` is
+  `ed.clip.copy`'s capture (the register, `0`, the ring and a queued system
+  write); `ed.sel.cut` is `ed.clip.cut`'s, then the mode H was entered from;
+  `ed.sel.paste` puts the register over every H selection (then the origin)
+  or at every caret, a block as its rows joined by newlines, one PASTE step;
+  an empty register says so and changes nothing. `ed.clip.*` keep their
+  system meaning by name, and the prompt (E) keeps its system keys. The
+  recorder writes `sel_copy`, `sel_cut`, `sel_paste`, which sagitta and
+  older port builds refuse at load, as with `Hw`. The binding changes are
+  declared in `tests/runtime-defaults.delta.json`. Rows:
+  `src/edit_sel_actions_test.lu` cases 30-37, `src/edit_runtime_defaults_test.lu`,
+  and `tests/selection/run.py`'s `cut-origin-I`, `copy-internal-paste` and
+  `cut-internal-paste` through `tools/editing-row`.
