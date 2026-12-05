@@ -412,7 +412,7 @@ The format follows Keep a Changelog; the port has no release yet.
   the same moves into a pty, and a case there can now stage extra files and
   run command lines.
 
-### yw25 — a diagnostics publication repaints its rows (2026-11-17)
+### #137 — a diagnostics publication repaints its rows (2026-11-17)
 
 - Every publication set a full repaint. It now damages the rows the old
   and the new diagnostics touch (gutter sign and underline) and the
@@ -420,7 +420,7 @@ The format follows Keep a Changelog; the port has no release yet.
   window keeps the full repaint.
 - Rows: `src/edit_lsp_diag_damage_test.lu`.
 
-### yw25 — a whole-text server's didChange waits for a pause (2026-11-17)
+### #137 — a whole-text server's didChange waits for a pause (2026-11-17)
 
 - `wolf lsp` takes the whole text on every change, so each key sent 42 KB
   of a 40 KB file and started one analysis, about five a second while
@@ -433,7 +433,7 @@ The format follows Keep a Changelog; the port has no release yet.
 - Rows: `src/lsp_sync_debounce_test.lu` (the clocks, simulated) and
   `tools/lsp-typing-row` (didChange per second and bytes per key).
 
-### yw25 — whole-text didChange keeps nothing (2026-11-17)
+### #137 — whole-text didChange keeps nothing (2026-11-17)
 
 - yew#137: with a language server on, yew's resident memory grew about
   730 KB a key on a 40 KB file. The whole text of a full-sync server is
@@ -639,9 +639,9 @@ The format follows Keep a Changelog; the port has no release yet.
   prompt answers as input kind 3 (LSP rename has 2); the document menu
   shows the LSP section, then the git section, as C does; the keys help
   lists F mode as entered, and a git command still refused names Sprint
-  53 and yw13b.
+  53 and the git editor port.
 - The Fletch perf gate's regression baseline is re-measured at trunk on
-  the lane host that replaced the old one: five quiet sessions on one
+  the record host that replaced the old one: five quiet sessions on one
   P-core block, each row the maximum over its sessions within 5 % of the
   row's median (10 % for the two shortest), so a host blip drops a row of
   one session, not the set. The record's perf steps wait for a quiet host
@@ -667,12 +667,12 @@ The format follows Keep a Changelog; the port has no release yet.
   directories on demand, the drawer, the typed confirmations, the
   commit editor, the pickers, the actions palette and the diff viewer
   over the floating panel; the three FUSS context-menu builders
-  (R-yw06-11 closed); `test_fussdrawer` 27, `test_fussjump` 13,
+  (done); `test_fussdrawer` 27, `test_fussjump` 13,
   `test_ctxrows`' FUSS cases, `test_fusstheme`, `fuss_commands.c`'s 24
   over real git.
-- Goldens: ten FUSS cases gated by name; the 26 that wait on yw10's
+- Goldens: ten FUSS cases gated by name; the 26 that wait on the highlighting port's
   highlighting recorded, 24 of them matched cell for cell against C with
-  highlighting off (R-yw13-1/2). G59–G62 met by name.
+  highlighting off. G59–G62 met by name.
 - The five harnesses that stage their own source tree copy the `git`
   module, held by `tools/check-staged-modules` (CI and the gauntlet).
   `ed.git` and `ed.fuss` are one-element lists, so `Ed` keeps trunk's
@@ -724,7 +724,7 @@ The format follows Keep a Changelog; the port has no release yet.
   server (`fakelsp`, `tools/build-fakelsp`, `tools/check-test
   --fakelsp-ran`); C's `lsp_feat_rename_diff` and `_refusal` PTY goldens
   by name, and `_summary`, `_apply` and `_unknown_key` recorded (their
-  style rows hold the C buffer's syntax colouring, yw10's) with the rest
+  style rows hold the C buffer's syntax colouring, the highlighting port's) with the rest
   of each screen held to C's by the `lspg_*` rows.
 - The oracle rows grow by the features over `wolf lsp` (definition in
   this file and another, a missing capability, references, symbols,
@@ -734,7 +734,7 @@ The format follows Keep a Changelog; the port has no release yet.
   rename across a file not yet open), each silent answer waited for by
   the fake's receipt rather than a quiet gap.
 - Completion and the shadow are yw11b1's, a change of their own; the
-  symbol index waits for yw10's syntax and refuses by name until then.
+  symbol index waits for the highlighting port's syntax and refuses by name until then.
 
 ### #111 — the LSP client core and diagnostics (2026-11-05)
 
@@ -792,8 +792,8 @@ The format follows Keep a Changelog; the port has no release yet.
 
 - The pin moves to wolf 0.2.36 / lupin 0.1.58 and the bundled wolf-std
   `78b9d3cb` (the release API read twice, every archive hashed twice); no
-  source moves. Available and left to yew's own lanes: s265's start-up fix
-  (wolf-lang#918, yew#55's rows by R12) and s261's `env_arg0` /
+  source moves. Available and left to yew's own changes: wolf-lang#931's start-up fix
+  (wolf-lang#918, yew#55's rows by R12) and wolf-lang#904's `env_arg0` /
   `env_args_bytes`. wolf-lang#948's E1010 at `fl/gc.lu` (yew#98) comes
   after this tag.
 
@@ -825,7 +825,7 @@ The format follows Keep a Changelog; the port has no release yet.
 
 ### #52 — workspace, finder and mouse (2026-10-23)
 
-- yw05-tail first (PR #46); the pin kept at wolf 0.2.34 / lupin 0.1.55 /
+- #46 first (PR #46); the pin kept at wolf 0.2.34 / lupin 0.1.55 /
   wolf-std `e036bec` (0.2.35 tagged after the pin commit: #65's bump).
   The oracle tools run C yew with fresh scratch homes (yew#11,
   `tools/lib-test-env.sh`, `tools/check-test-env`) and a perf harness that
@@ -840,7 +840,7 @@ The format follows Keep a Changelog; the port has no release yet.
 - The startup plan (sagitta 56.5 §1, §6): resume, files, `--workspace`, a
   directory launch, restore before the files.
 - The finder (sagitta 26): the walk (an explicit stack, C's measured
-  `.gitignore` disk quirks, R-yw06-10), the matcher, the incremental
+  `.gitignore` disk quirks), the matcher, the incremental
   filter with its bounded top-k and sliced rescan, the one picker and
   its file, buffer, undo-branch and command instances, type-to-jump;
   `fuzz_gitignore` equal to C's; `perf_finder` within 1.35× C.
@@ -952,8 +952,8 @@ The format follows Keep a Changelog; the port has no release yet.
 
 - The toolchain pin moved to wolf 0.2.33 / wolf-std `cceda63`.
 - Campaign 01 ported: `term.tty` (raw mode through `os_term_set_mode`,
-  the capability probe, the restore guarantee as the guard sibling of
-  ruling #93 R1 interim B, suspend/resume, the `VTIME` polling wait),
+  the capability probe, the restore guarantee as the guard sibling (the
+  interim restore), suspend/resume, the `VTIME` polling wait),
   `term.input` (the escape state machine, kitty, paste, mouse, focus),
   `term.grid` and `term.render` (the double buffer, damage, wide glyphs,
   the diff, the colour tiers, the frame envelope), `osc52`,
@@ -995,6 +995,6 @@ The format follows Keep a Changelog; the port has no release yet.
   the exhaustive three-byte space; `tools/run-perf-unicode`, the
   campaign's gates measured beside C yew.
 - `src/yew.lu`: `--version` as C yew prints it; every other path
-  hard-errors naming its sagitta sprint and port lane.
-- `docs/MAP.md`: every sagitta directory and sprint file mapped to a
+  hard-errors naming its sagitta document and port lane.
+- `docs/MAP.md`: every sagitta directory and design documents mapped to a
   port lane, and every wolf gap the port has met, with witnesses.
