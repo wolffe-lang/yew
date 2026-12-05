@@ -97,6 +97,12 @@ def shadow(tree, out, rows):
         (out / "tests/pty/goldens" / item.name).symlink_to(replacement[1] if replacement else item)
     return out
 
+def alone(names, case):
+    """The runner's YEW_PTY_EXCLUDE matches substrings: exclude every other
+    name that holds `case`, and no name that `case` itself holds, so that the
+    filter `case` runs exactly `case`."""
+    return ",".join(sorted(n for n in names if case in n and n != case))
+
 def run(tree, binary, demo, filt, excluded, listing, exit_listing=None):
     names, rows = entries(tree, listing)
     exits = exit_entries(tree, exit_listing)
@@ -113,9 +119,16 @@ def run(tree, binary, demo, filt, excluded, listing, exit_listing=None):
     if normal:
         env.update(YEW_PTY_FILTER=filt, YEW_PTY_EXCLUDE=",".join(sorted(excluded | rows.keys() | exits.keys())))
         status |= subprocess.run(cmd, cwd=tree, env=env).returncode
+    # A plain case whose name holds a listed one's (s57_13_doc_menu_ascii holds
+    # s57_13_doc_menu) was skipped by that substring exclusion: it runs once
+    # more, alone, in the original tree.
+    listed = rows.keys() | exits.keys()
+    for case in sorted(n for n in normal if any(d in n for d in listed) and not any(x in n for x in excluded)):
+        status |= subprocess.run(cmd, cwd=tree, env=dict(env, YEW_PTY_FILTER=case,
+                                                         YEW_PTY_EXCLUDE=alone(names, case))).returncode
     for case in sorted(selected & (exits.keys() - rows.keys())):
         ruling, keys = exits[case]
-        one = dict(env, YEW_PTY_FILTER=case, YEW_PTY_EXCLUDE=",".join(sorted(names - {case})),
+        one = dict(env, YEW_PTY_FILTER=case, YEW_PTY_EXCLUDE=alone(names, case),
                    YEW_PTY_EXIT_KEYS=keys)
         status |= subprocess.run(cmd, cwd=tree, env=one).returncode
         print(f"DIVERGES-EXIT case={case} reason={ruling}", flush=True)
@@ -124,7 +137,7 @@ def run(tree, binary, demo, filt, excluded, listing, exit_listing=None):
         cwd = shadow(tree, ROOT / "target/oracle/divergent-pty", rows)
         for case in sorted(divergent):
             ruling, _ = rows[case]
-            one = dict(env, YEW_PTY_FILTER=case, YEW_PTY_EXCLUDE=",".join(sorted(names - {case})))
+            one = dict(env, YEW_PTY_FILTER=case, YEW_PTY_EXCLUDE=alone(names, case))
             if case in exits:
                 one["YEW_PTY_EXIT_KEYS"] = exits[case][1]
             status |= subprocess.run(cmd, cwd=cwd, env=one).returncode
