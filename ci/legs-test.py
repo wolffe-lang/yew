@@ -4,10 +4,10 @@
     ci/legs-test.py
 
   L1  the legs by event: a pull request and a trunk push run `oracle` on
-      every host and `port` on every host but macOS, and `macos-perf`; a
-      trunk push also runs `macos-fuzz`, which a pull request leaves; the
+      every host and `port` on every host but macOS; an ordinary pull
+      request omits macos-perf. A trunk push also runs `macos-fuzz`, which a pull request leaves; the
       nightly and a dispatch run every leg and both macOS jobs; an event the
-      planner does not know gets the pull request's legs (never more); no
+      planner does not know keeps its prior perf selection; no
       event is a usage error.
   L2  what the pull request leaves is exactly the macOS port, and the
       nightly runs it; the pull request keeps a macOS leg (the oracle's: its
@@ -86,7 +86,7 @@ def say(ok, what):
 def clean_env(**more):
     # The runner's own GITHUB_* and any token in the caller's environment stay
     # out: only the L8 rows give the planner a commit, an API and a token.
-    drop = ("EVENT", "LEGS_TOKEN", "LEGS_API_TIMEOUT", "GH_TOKEN", "GITHUB_TOKEN", "GITHUB_SHA",
+    drop = ("EVENT", "LABELS", "LEGS_TOKEN", "LEGS_API_TIMEOUT", "GH_TOKEN", "GITHUB_TOKEN", "GITHUB_SHA",
             "GITHUB_REPOSITORY", "GITHUB_API_URL", "GITHUB_SERVER_URL", "GITHUB_STEP_SUMMARY")
     env = {k: v for k, v in os.environ.items() if k not in drop}
     env.update(more)
@@ -108,13 +108,12 @@ BEFORE = {
     "matrix_oracle": [{"os": U, "ccs": "--cc clang --cc gcc", "port": True}, {"os": M, "ccs": "--cc clang", "port": True},
                       {"os": A, "ccs": "--cc clang --cc gcc", "port": False}],
 }
-# The macOS fuzz and perf jobs ran on every event before tl30. A pull
-# request now leaves macos-fuzz; every other event runs both, unless a trunk
-# push finds them green at its commit (L8).
+# An ordinary pull request leaves macos-fuzz and macos-perf. A trunk
+# push runs both unless it finds them green at its commit (L8).
 BEFORE.update(macos_fuzz=True, macos_perf=True)
 MERGE = {"matrix_port": [BEFORE["matrix_port"][0], BEFORE["matrix_port"][2]], "matrix_oracle": BEFORE["matrix_oracle"],
-         "macos_fuzz": False, "macos_perf": True}
-PUSH = dict(MERGE, macos_fuzz=True)
+         "macos_fuzz": False, "macos_perf": False}
+PUSH = dict(MERGE, macos_fuzz=True, macos_perf=True)
 MOVED = {"matrix_port": [BEFORE["matrix_port"][1]], "matrix_oracle": []}
 
 
@@ -138,13 +137,13 @@ def hosts(m):
 # --- L1 the legs by event ---------------------------------------------------------
 for ev, want, fz in (("pull_request", MERGE, "no macos-fuzz"), ("push", PUSH, "macos-fuzz")):
     got = plan(ev)
-    say(got == want, "L1 %s: oracle on every host, port on every host but macOS, macos-perf, %s (%s, macos_fuzz=%s)"
-        % (ev, fz, json.dumps(hosts(got)) if "ERROR" not in got else got, got.get("macos_fuzz")))
+    say(got == want, "L1 %s: oracle on every host, port on every host but macOS, macos_perf=%s, %s (%s, macos_fuzz=%s)"
+        % (ev, got.get("macos_perf"), fz, json.dumps(hosts(got)) if "ERROR" not in got else got, got.get("macos_fuzz")))
 for ev in ("schedule", "workflow_dispatch"):
     got = plan(ev)
     say(got == BEFORE, "L1 %s: both jobs on every host (%s)" % (ev, json.dumps(hosts(got)) if "ERROR" not in got else got))
 got = plan("repository_dispatch")
-say(got == MERGE, "L1 an event the planner does not know gets the pull request's legs, never more")
+say(got == dict(MERGE, macos_perf=True), "L1 an event the planner does not know keeps the existing perf selection")
 say(plan(None) == {"ERROR": 2}, "L1 no event is a usage error")
 
 # --- L2 what the pull request leaves ---------------------------------------------
@@ -154,7 +153,7 @@ if "ERROR" not in pr and "ERROR" not in night:
     say(left == MOVED, "L2 what a pull request leaves is exactly the macOS port: %s" % json.dumps({k: hosts({k: v})[k] for k, v in left.items() if v}))
     say(all(l in night[k] for k, v in matrices(pr).items() for l in v), "L2 every leg a pull request runs, the nightly runs too")
     say(any(l["os"] == M for l in pr["matrix_oracle"]), "L2 a pull request keeps a macOS leg: the oracle's (its pty goldens, wolf-lang#794)")
-    say(all(m.get("macos_perf") is True for m in (pr, night)), "L2 a pull request and the nightly run macos-perf")
+    say(pr.get("macos_perf") is False and night.get("macos_perf") is True, "L2 ordinary pull requests omit advisory macos-perf; the nightly runs it")
     fz = {e: plan(e).get("macos_fuzz") for e in ("pull_request", "push", "schedule", "workflow_dispatch")}
     say(fz == {"pull_request": False, "push": True, "schedule": True, "workflow_dispatch": True},
         "L2 a pull request leaves macos-fuzz; a trunk push, the nightly and a dispatch run it (yew#100 came on a trunk push): %s" % fz)
