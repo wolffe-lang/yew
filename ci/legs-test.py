@@ -20,8 +20,8 @@
   L4  the wiring of .github/workflows/ci.yml: `legs` is the first job and
       runs this file before ci/legs.py; `port` and `oracle` need it and
       take their hosts from it, read with a default, with no host list of
-      their own; `unit` (the Linux unit lanes in eight shards, yw13s) and
-      `fuzz` (the Linux fuzzers in seven families, yw13s) need it and run on
+      their own; `unit` (the Linux unit lanes in eight shards, #120) and
+      `fuzz` (the Linux fuzzers in seven families, #120) need it and run on
       ubuntu;
       `macos-unit` (#110: the macOS unit lanes in eight shards, 180 minutes each) needs it and
       runs on macOS exactly where the port's macOS leg runs, the port job
@@ -213,7 +213,7 @@ for j in ("port", "oracle"):
     say("    needs: legs\n" in b and ("        include: ${{ fromJSON(needs.legs.outputs.matrix_%s || '[]') }}\n" % j) in b
         and "    runs-on: ${{ matrix.os }}\n" in b and not re.search(r"^          - os: ", b, re.M),
         "L4 %s needs the legs and takes its hosts from them, with a default, and no host list of its own" % j)
-# yw13s: eight shards, as macOS has. The git layer and F mode made the
+# #120: eight shards, as macOS has. The git layer and F mode made the
 # editor's test builds heavier: run 42921677875 (yew#120 at 157841a) cut
 # shard 4/6 at its 120-minute cap (wolf test 57 minutes, the native lane
 # 63 when cut) and ran 5/6 in 114. At eight shards the slowest ran 111
@@ -309,7 +309,7 @@ exit 0
 """
 
 
-# L6 (yw13s): every job's cap is at least 30 % over the slowest time any
+# L6 (#120): every job's cap is at least 30 % over the slowest time any
 # of its legs, shards or families took in five runs: the nightly
 # 42862922049 and the pull request runs 42921677875, 42922808966,
 # 42996095311 and 42996771451. A job cut at its cap counts its cut, a lower

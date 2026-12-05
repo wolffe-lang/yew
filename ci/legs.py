@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """ci/legs.py — the hosts each job of .github/workflows/ci.yml runs for an
-event (#21, the macOS cap; tl28's plan job, cut to yew's two jobs).
+event (#21, the macOS cap; the tiered plan job, cut to yew's two jobs).
 
     ci/legs.py [--event E] [--github-output FILE] [--json]
 
@@ -19,8 +19,8 @@ THE LEGS. A leg is one entry of a job's matrix: one host.
                 wolf-lang#614, and `oracle` runs C yew alone).
   the merge's   a pull request and a push to trunk (any other event): the
                 same but the macOS `port`. The org has five macOS slots for
-                every repository, busy 55% of the time after the Team plan
-                (tl29). In yew's runs with a macOS job the macOS `oracle`
+                every repository, busy 55% of the time after the Team plan.
+                In yew's runs with a macOS job the macOS `oracle`
                 caught a red no linux leg did (the terminal not restored
                 after a fault on macOS: wolf-lang#794, #6 and #16) and
                 stays; the macOS `port` (both tiers, `wolf test` checked and
