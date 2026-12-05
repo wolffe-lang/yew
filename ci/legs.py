@@ -37,6 +37,10 @@ THE LEGS. A leg is one entry of a job's matrix: one host.
                 fuzz family caught (yew#100) came on a trunk push, and a
                 pull request's Linux `fuzz` job runs the same campaigns.
 
+  macos-perf    the nightly, dispatch, trunk push, and pull requests carrying
+                the full-matrix label. Other pull requests omit only these
+                advisory measurements; the macOS oracle and hard build stay.
+
 THE TRUNK PUSH'S macOS JOBS. Merges are fast-forwards, so a push to trunk
 runs the commit its pull request's run has just passed. On a `push` the
 plan asks the REST API, with the workflow's own read-only token
@@ -114,7 +118,7 @@ def merge_leg(job, leg):
     return not (job == "port" and leg["os"] == "macos-latest")
 
 
-def legs(event, leave=()):
+def legs(event, leave=(), labels=()):
     """-> ({output name: value}, the reason). `leave`: the macOS kinds a
     trunk push leaves (macos_leave)."""
     if event in EVERY_LEG_EVENTS:
@@ -124,7 +128,9 @@ def legs(event, leave=()):
     out = {"matrix_" + j: [l for l in v if merge_leg(j, l)] for j, v in MATRIX.items()}
     if "oracle-macos" in leave:
         out["matrix_oracle"] = [l for l in out["matrix_oracle"] if l["os"] != MAC]
-    out.update(macos_fuzz=event in FUZZ_EVENTS and "macos-fuzz" not in leave, macos_perf="macos-perf" not in leave)
+    perf_selected = event != "pull_request" or "full-matrix" in labels
+    out.update(macos_fuzz=event in FUZZ_EVENTS and "macos-fuzz" not in leave,
+               macos_perf=perf_selected and "macos-perf" not in leave)
     why = "%s: the merge's legs (the macOS port is the nightly's)" % (event or "no event")
     if event not in FUZZ_EVENTS:
         why += "; macos-fuzz is a trunk push's, the nightly's and a dispatch's"
@@ -289,7 +295,7 @@ def main():
                     f.write("### The trunk push's macOS jobs\n\n" + "".join("- %s\n" % l for l in lines) + "\n")
             except OSError as e:
                 say("the step summary could not be written (%s)" % e)
-    out, why = legs(a.event, set(leave))
+    out, why = legs(a.event, set(leave), os.environ.get("LABELS", "").split(","))
     say(why)
     if a.json:
         print(json.dumps(out))
