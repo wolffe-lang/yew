@@ -6,8 +6,7 @@ C11 + POSIX, zero dependencies, 218 KLOC at
 its scripting language Fletch) — ported to wolf, **oracle-tested with
 explicit interaction improvements**, so
 that [PAX](https://github.com/wolffe-lang/pax)'s console has an editor
-built in its own language and wolf has its largest real program. Track
-12 of the planning repo (`sprints/yew/index.md`).
+built in its own language and wolf has its largest real program.
 
 ## The oracle
 
@@ -31,14 +30,14 @@ on C yew.
 
 C yew's numeric quality gates (keypress to paint p99 <= 5 ms, cold start
 <= 20 ms, a 100 MB file <= 150 ms, binary <= 2,310,144 B, memory <= 1.6x
-the file) are the port's targets: every lane records the wolf/C ratio
+the file) are the port's targets: every change records the wolf/C ratio
 for the gates its subsystem touches, measured on one host beside C yew's
 number from the same run, and a 2x gate holds from the first paint.
 
 ## Status
 
 Campaigns 00 to 07 of sagitta's fifteen (#1 to #91), campaign 09's
-language server client (yw11) and campaign 11's git layer and F mode
+language server client (the LSP port) and campaign 11's git layer and F mode
 (#120), at wolf
 0.2.42 (lupin 0.1.63): `util` and `unicode` (tables generated from `ucd/16.0.0/`,
 identical to sagitta's); the terminal (raw mode, the input decoder, the
@@ -75,7 +74,7 @@ table, its environment pinned and its `status --porcelain=v2` grammar
 parsed byte for byte, a status cache on the wall clock; F mode's tree and
 drawer, depth navigation, type-to-jump, the verbs with their typed
 confirmations, the commit editor, the pickers, the actions palette and the
-diff viewer; sagitta 53's hunks, blame and diff view are yw13b's.
+diff viewer; sagitta 53's hunks, blame and diff view are the git editor port's.
 Highlighting's engine (campaign 08, first stage): syntax definitions are
 compiled as data into the same tables C builds (each first-stage
 definition's `yew syn dump FILE --tables` is byte for byte C's), and an
@@ -98,9 +97,9 @@ Each campaign's reachable PTY goldens are gated by name against C yew's,
 those drawn in syntax colours included; the few coloured cases that need an
 unported feature (the sign column, the structural block provider, the
 definition cache, the theme commands) are recorded by name. Every path
-not yet ported hard-errors naming its sagitta sprint and the port lane
+not yet ported hard-errors naming its sagitta document and the port lane
 that lands it. The map of every sagitta
-directory and sprint to a port lane, and of every wolf gap the port has
+directory and design document to a part of the port, and of every wolf gap the port has
 met, is [`docs/MAP.md`](docs/MAP.md); `CHANGELOG.md` has each lane.
 
 The 0.2.35 adoption restores read-only callbacks and shared stable sorting,
@@ -113,7 +112,7 @@ bench rows are over 2× and named under yew#77, and its native tier is a
 named backend MISS. Of the five gated editor rows, four are named under
 yew#89 and `macrolib_scan_200`, which sits on the 2× line, under yew#77;
 every row is also held to its own regression baseline, re-measured at trunk
-on the current lane host. Other host/metric rows keep the 2× gate.
+on the current record host. Other host/metric rows keep the 2× gate.
 
 ## Build and test
 
