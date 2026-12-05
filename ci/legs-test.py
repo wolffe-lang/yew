@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ci/legs-test.py — ci/legs.py's own proof (tl30). python3 and bash only.
+"""ci/legs-test.py — ci/legs.py's own proof (#21). python3 and bash only.
 
     ci/legs-test.py
 
@@ -12,10 +12,10 @@
   L2  what the pull request leaves is exactly the macOS port, and the
       nightly runs it; the pull request keeps a macOS leg (the oracle's: its
       pty goldens caught wolf-lang#794 on macOS); every leg of every event
-      is one of the legs before tl30. A pull request leaves `macos-fuzz`
+      is one of the legs before #21. A pull request leaves `macos-fuzz`
       and a trunk push, the nightly and a dispatch run it: the one red only
       a macOS fuzz family caught (yew#100) came on a trunk push.
-  L3  the hosts before tl30 (.github/workflows/ci.yml at trunk 9bd219c):
+  L3  the hosts before #21 (.github/workflows/ci.yml at trunk 9bd219c):
       the nightly's legs are exactly those, so no leg left the nightly.
   L4  the wiring of .github/workflows/ci.yml: `legs` is the first job and
       runs this file before ci/legs.py; `port` and `oracle` need it and
@@ -23,17 +23,17 @@
       their own; `unit` (the Linux unit lanes in eight shards, yw13s) and
       `fuzz` (the Linux fuzzers in seven families, yw13s) need it and run on
       ubuntu;
-      `macos-unit` (yw14: the macOS unit lanes in eight shards, 180 minutes each) needs it and
+      `macos-unit` (#110: the macOS unit lanes in eight shards, 180 minutes each) needs it and
       runs on macOS exactly where the port's macOS leg runs, the port job
       running neither lane; both unit jobs build C's fake clipboard tool first
       and prove no clipboard row SKIPped for it last (yew#42); and
       the port leaves those steps on Linux and macos-fuzz carries the seven
       oracle campaigns on macOS with their original commands; macos-perf
       carries the six oracle measurements, with no new host exclusion;
-      `checked-cases` (yw06: the checked machine one case at a time) needs
+      `checked-cases` (#52: the checked machine one case at a time) needs
       it too and runs on ubuntu only, the checked machine being the same
-      on every host, in four shards of its run list (yw07b); `oracle-cmdcomp`
-      (yw13: the linux oracle leg's perf_cmdcomp harness build and its 2x
+      on every host, in four shards of its run list (#70); `oracle-cmdcomp`
+      (#120: the linux oracle leg's perf_cmdcomp harness build and its 2x
       gate) needs it, runs on ubuntu, and only where the linux oracle leg
       runs; `macos-cmdcomp` (the macOS oracle leg's perf_cmdcomp harness
       build, a hard gate, handed to macos-perf by artifact) needs it, runs
@@ -101,14 +101,14 @@ def plan(event=None):
     return json.loads(r.stdout)
 
 
-# The hosts before tl30: .github/workflows/ci.yml at trunk 9bd219c.
+# The hosts before #21: .github/workflows/ci.yml at trunk 9bd219c.
 U, M, A = "ubuntu-24.04", "macos-latest", "ubuntu-24.04-arm"
 BEFORE = {
     "matrix_port": [{"os": U, "builds": True}, {"os": M, "builds": True}, {"os": A, "builds": False}],
     "matrix_oracle": [{"os": U, "ccs": "--cc clang --cc gcc", "port": True}, {"os": M, "ccs": "--cc clang", "port": True},
                       {"os": A, "ccs": "--cc clang --cc gcc", "port": False}],
 }
-# The macOS fuzz and perf jobs ran on every event before tl30. A pull
+# The macOS fuzz and perf jobs ran on every event before #21. A pull
 # request now leaves macos-fuzz; every other event runs both, unless a trunk
 # push finds them green at its commit (L8).
 BEFORE.update(macos_fuzz=True, macos_perf=True)
@@ -230,7 +230,7 @@ say("    needs: legs\n" in un and re.search(r"^    runs-on: ubuntu-24.04$", un, 
     and "    name: unit (linux x86-64, shard ${{ matrix.shard }}/8)\n" in un
     and ucap is not None and int(ucap.group(1)) >= 1.3 * UNIT_MEASURED_8,
     "L4 unit needs the legs and runs both unit lanes in eight shards on ubuntu, capped at least 30 % over the longest measured eight-way shard")
-# yw14 (yew#49): the macOS unit lanes left the port job for macos-unit, eight
+# #110 (yew#49): the macOS unit lanes left the port job for macos-unit, eight
 # round-robin shards on macOS (the partition the Linux unit job uses), run
 # exactly where the port's macOS leg runs, each capped at 180 minutes: at
 # least twice its measured time (run 41916949246's per-file times put the
@@ -243,7 +243,7 @@ say("    needs: legs\n" in mu and re.search(r"^    runs-on: macos-latest$", mu, 
     and "    timeout-minutes: 180\n" in mu
     and not re.search(r"tools/check-test( --native)?$", blocks["port"], re.M),
     "L4 macos-unit needs the legs and runs both unit lanes in eight shards on macOS, capped at 180 minutes, where the port's macOS leg runs; the port job runs neither")
-# yw14 (yew#42): every unit lane builds C's fake clipboard tool and then
+# #110 (yew#42): every unit lane builds C's fake clipboard tool and then
 # proves no clipboard row SKIPped for want of it.
 say(all("run: tools/build-fakeclip --cc " in b and b.index("tools/build-fakeclip") < b.index("tools/check-test --shard")
         and "run: tools/check-test --fakeclip-ran\n" in b and b.index("--native --shard") < b.index("--fakeclip-ran")
@@ -268,7 +268,7 @@ say("    needs: legs\n" in cc and re.search(r"^    runs-on: ubuntu-24.04$", cc, 
     and not re.search(r"^\s+(os|include):", cc, re.M)
     and "run: python3 -I tools/check-test-cases --shard ${{ matrix.shard }}/16\n" in cc,
     "L4 checked-cases needs the legs and runs tools/check-test-cases in sixteen shards on ubuntu")
-# yw11b (run 42346339007): the LSP unit files' cases spawn C's fake server
+# #112 (run 42346339007): the LSP unit files' cases spawn C's fake server
 # and SKIP by name without it, which the one-case-at-a-time table reads as
 # exit(0); the job builds it before the table runs.
 fl = "run: tools/build-fakelsp --cc gcc\n"
