@@ -1554,9 +1554,9 @@ mode differ, in `tools/goldens-exit-divergences.txt`.
   `sel` background (`draw.c:342-356`), and quiver-dark's #2c313a beside the
   document's #12141a is 1.41:1 in truecolor and 1.42:1 at 256 colours (236
   beside 233): on a supported terminal it reads as no selection. Here
-  quiver-dark and quiver-16 select in #34507a (2.26:1 in truecolor, 3.10:1 at
-  256 colours) and quiver-light in #84b0f4 (2.21:1 against white); the tab and
-  menu roles keep #2c313a. quiver-dark and quiver-light are C's files, so each
+  quiver-dark selects in #34507a (2.26:1 in truecolor, 3.10:1 at 256 colours)
+  and quiver-light in #84b0f4 (2.21:1 against white); the tab and menu roles
+  keep #2c313a. quiver-dark and quiver-light are C's files, so each
   carries its one changed `sel` row as a declared delta
   (`tests/runtime-theme-colours.delta.json`): `tools/check-runtime` applies the
   rows to C's copy and compares the result to the port's byte for byte
@@ -1565,14 +1565,16 @@ mode differ, in `tools/goldens-exit-divergences.txt`.
   has a floor: a selection background under 2.0:1 against the theme's UI
   background, as the tier shows the two (`term.render_contrast_x100`, WCAG
   relative luminance, rounded), or either one unset, turns reverse, so a theme
-  cannot bring the blank back. In 16 colours a selection is the text's own
-  colours in reverse over the UI background, whatever the theme's selection
-  colour: #34507a is ANSI cyan there, and reverse would send it back as the
-  text's colour, cyan on the console's light grey; the console keeps black on
-  light grey. The prompt's selection shares the style. Rows:
+  cannot bring the blank back. In 16 colours a selection keeps its reverse
+  floor over the theme's own background, as before. quiver-16, the 16-colour
+  theme, keeps #2c313a, which is ANSI black there, so the console shows a
+  selection black on light grey as before: #34507a would be ANSI cyan, sent
+  back as the text's colour under reverse (about 2.5:1 on the light grey).
+  `tests/theme16/check.py` states this as the one UI row quiver-16 does not
+  share with quiver-dark. The prompt's selection shares the style. Rows:
   `tests/selection/run.py`'s five `selection-sgr-*` rows (Ghostty, Ghostty over
   ssh, xterm-256color, the PAX console, NO_COLOR: the SGR bytes behind each
-  selected cell) through `tools/editing-row`, the stands-apart and 16-colour
+  selected cell) through `tools/editing-row`, the stands-apart and quiver-16
   cases of `src/edit_selection_visibility_test.lu`, and `src/term_render_test.lu`.
   C's PTY goldens run the editor with C's runtime, whose selection is still
   #2c313a, so there the floor shows a selection in reverse: sixteen cases move,
@@ -1581,3 +1583,7 @@ mode differ, in `tools/goldens-exit-divergences.txt`.
   goldens stay pinned by digest. `s17_h_c_extends_by_character` is now in both
   tables: `tools/goldens-pty.py` runs a case in both once, alone in the shadow
   tree against its port snapshot with its exit keys, and prints both lines.
+  The runner's `YEW_PTY_EXCLUDE` matches substrings, so a case run alone
+  excludes only the other names that hold its own, and a plain case whose
+  name holds a listed one (`s57_13_doc_menu_ascii` and `_nocolor` hold
+  `s57_13_doc_menu`) runs once more, alone, after the plain run.
