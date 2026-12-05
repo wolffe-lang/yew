@@ -37,7 +37,7 @@ quits on the feeder's `:ed.quit_force`, so the ENOSPC lane expects exit 0
 where the API child exits 3 (`kill9.c:951`); every other lane is the same.
 
 Exit 0 when every requested lane holds. Signals go only to the children
-it starts; run it inside a container (sprints/RULES.md §5).
+it starts; run it inside a container.
 """
 import argparse
 import os
