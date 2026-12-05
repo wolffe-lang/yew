@@ -13,7 +13,7 @@ Three verdicts per row, as pinned perf_fletch.c gives them (:1-30, :862-955,
               over 100x the budget fails everywhere, an ordinary overrun only
               when gating;
   regression  against the port's own baseline (tools/perf-fletch-baseline.txt,
-              C's fletch_dev.txt format, measured on kasumi): BOTH median >
+              C's fletch_dev.txt format, measured on the Linux build host): BOTH median >
               base x 1.15 AND min > base x 1.10, in C's integer arithmetic.
               This is what holds a row already named MISS against C to the
               number it was named at.
