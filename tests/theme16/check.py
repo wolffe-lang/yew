@@ -85,7 +85,13 @@ def check_palette():
     assert 'dim:' not in attrs and not re.search(r'fg:\s*["@]', attrs)
     def ui(text):
         return text.split('    palette: ', 1)[1].split('    attrs: ', 1)[0]
-    assert ui(src).replace('bg: { idx: 0 }, fg: { idx: 7 },', 'bg: "@bg", fg: "@fg",') == ui(old), 'shared palette/UI source changed'
+    # One stated difference: quiver-dark's selection is a blue that stands
+    # apart in 256 colours and truecolor; quiver-16 keeps #2c313a, which in
+    # 16 colours is ANSI black, so its reverse is black on the light grey.
+    sixteen_sel = '        sel: { bg: "#2c313a", mono: "reverse" },\n'
+    dark_sel = '        sel: { bg: "#34507a", mono: "reverse" },\n'
+    assert ui(src).count(sixteen_sel) == 1 and ui(old).count(dark_sel) == 1, 'selection rows moved'
+    assert ui(src).replace('bg: { idx: 0 }, fg: { idx: 7 },', 'bg: "@bg", fg: "@fg",').replace(sixteen_sel, dark_sel) == ui(old), 'shared palette/UI source changed'
     reference = json.loads((HERE / 'vt-reference.json').read_text())
     palette = reference['rgb']
     assert len(palette) == 16
