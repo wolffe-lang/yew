@@ -128,7 +128,7 @@ the `s57_*` sequence are placed with their consumers).
 
 ## 4. What yw00 measured
 
-C yew at the pin, gcc 16.2.1, kasumi (16 cpus, load < 1.5): `make
+C yew at the pin, gcc 16.2.1, the Linux build host (16 cpus, load < 1.5): `make
 test-unit` 3,047 tests, 73,852,037 assertions, 0 failures, 2 skipped,
 113 s; `make test-pty` 552 cases, every one `ok`, 758 s; `make
 test-script` 93 tests, 951 assertions, 0 failures, 1 skipped;
@@ -143,7 +143,7 @@ the tree under `-Werror` (`tests/unit/harness.c:454`
 `-Wunused-but-set-global`), a sagitta issue for the maintainer; CI's
 clang 18 and Apple clang build it.
 
-The port on kasumi: `wolf test` 11 files green on the checked machine
+The port on the Linux build host: `wolf test` 11 files green on the checked machine
 and natively (`tools/check-test`, `--native`); the grapheme conformance
 run 1093/1093; `tools/check-tables` identical to sagitta's arrays
 (stage1 1,536, stage2 190 blocks, 41 palette records, 10 high ranges);
@@ -202,7 +202,7 @@ means a ruling is asked (§6), `bug` means a defect with a witness,
 | G15 | **module state of a `List`** is refused (`[mem.static.3]`); only integers, `byte`, `bool`, floats and `str`. | every table | `str` constants of 7-bit digits (§1). The design is sound (static data only); the port's encoding is the cost: 2 chars an entry, 113 KB of source for the trie. | probe c1 | nothing to file (design); a `const` `List[byte]` of literal bytes would be the natural ask if the maintainer wants one |
 | G16 | **Linux aarch64 builds no tier** (wolf-lang#614). | CI's third host | asserted by name in CI, as pelt. | — | wolf-lang#614 (open) |
 | G19 | **a module-level function used as a function value is refused once its module has more than one file** ("cannot compile this yet — a vtable slot `@term.env_getv.fv` outside this object's subset"). | yw01 | the conservatism ledger. A closure over the function (`fn(k: str) env_getv(k)`) built on the native tier; see G20 for the release tier. The port passes no function values across modules: the environment is a VALUE, `term.Env` (`env_process()`, `env_of(table)`), as every `getenv`-injected API of sagitta's. | yew `7acaa89` (red by name, green as a closure) | wolf-lang (ledger row)  **yw07 adoption:** RETIRED at 0.2.35 / s251: environment function values `05fd414`, shared cursor sort `4c6462c`, undo clocks `f10e937`. Mutable registries are a separate OPEN gap, G48 / wolf-lang#917. |
-| G20 | **the release tier refuses a closure made in one object and called in another** ("a vtable slot `@main.cls0` outside this object's subset"), and the inliner moves a closure's making across the partition (a one-line `term.render_new_env` inlined into `main`, refused as `@term.render_new_env.cls0`). | yw01, every lane with a callback | native tier green; single file green; a closure made and called inside one module green (witnesses d, f, g); the entry's closure into a module red (e); the inlined twin red (the demo). The port's answer is G19's: values, not function values, across modules. | the lane's `cls/{a..g}` witnesses on kasumi, `--codegen-report` of the demo (`notes/yw01-the-terminal.md`, Issues) | wolf-lang (bug: the partition must export or not inline a closure's slot)  **yw07 adoption:** RETIRED at 0.2.35 / s251: shared stable state/fuzz sort `c96f823`, environment `05fd414`, clocks `f10e937`; the twin prints `[1 2 3 3 11 22]` on release, while 0.2.34 refuses it (evidence `b78fd68`). G47/G48 remain separate. |
+| G20 | **the release tier refuses a closure made in one object and called in another** ("a vtable slot `@main.cls0` outside this object's subset"), and the inliner moves a closure's making across the partition (a one-line `term.render_new_env` inlined into `main`, refused as `@term.render_new_env.cls0`). | yw01, every lane with a callback | native tier green; single file green; a closure made and called inside one module green (witnesses d, f, g); the entry's closure into a module red (e); the inlined twin red (the demo). The port's answer is G19's: values, not function values, across modules. | the lane's `cls/{a..g}` witnesses on the Linux build host, `--codegen-report` of the demo (`notes/yw01-the-terminal.md`, Issues) | wolf-lang (bug: the partition must export or not inline a closure's slot)  **yw07 adoption:** RETIRED at 0.2.35 / s251: shared stable state/fuzz sort `c96f823`, environment `05fd414`, clocks `f10e937`; the twin prints `[1 2 3 3 11 22]` on release, while 0.2.34 refuses it (evidence `b78fd68`). G47/G48 remain separate. |
 | G21 | **`clock_ms()` inside a function of a multi-module program on the release tier** is "calls outside the resolved surface" (the span is the call); `time_now_ms()` in the same place builds. | yw01's demo | — | the demo at yew `4e6e65e`'s parent | wolf-lang (ledger row to name) |
 | G22 | **`wolf fmt` is not a fixed point** on `src/term_render_test.lu`: the second pass changes the first's output, the third nothing. | every lane's `check-fmt` | run it twice. | the file at the head, `wolf fmt` twice | wolf-lang (bug)  **yw07 adoption:** Upstream fixed by s250, adopted in `7a9ae6e`; two test files canonicalized in `35e21b9`, closeout format check passes. No port-local second-pass workaround added. |
 | G23 | **`os_exe()` under `wolf test` is `wolf`**: a self-re-executing test (sagitta's child-role tests: the exit-4 bug scenarios) spawns the compiler on the checked machine; `wolf test` takes no `--nocapture`. | every lane with a child-role test | hand-shake first (`--self-check` exits 7), skip LOUDLY on both streams, cover the scenarios in the native run (`tools/check-test --native`). | `src/term_render_test.lu`, `src/util_log_test.lu` | wolf-lang (a child-role facility for `wolf test`)  **yw07 adoption:** Guard workaround RETIRED in `3b519e4` and the undo fixture in `f10e937`. `wolf test` now refuses self-exec by name and runs those files natively; strict checked case 12 records unsupported, never a false checked pass. Direct conform-run does not acquire the test runner behavior.  **yw14 (yew#90):** the comphelp fixture names itself by `argv[0]` (`env_arg0`, 0.2.36), as C's does: `os_exe()` keeps a symlinked directory of the exec'd path on macOS and is the physical path on Linux. |
@@ -244,7 +244,7 @@ means a ruling is asked (§6), `bug` means a defect with a witness,
 | G54 | **A tier disagreement on a region-built large value rooted into the VM**: one `region` builds a 100,000-byte Fletch string and a 64-element list, roots them in the VM's stack, and reads and collects after the region. checked exit 0; native exit 139; release exit 139. The 1,024-byte control exits 0 on all three tiers. | yw07b (a native's caller-owned temporaries) | none: no scratch `region` wraps a native's allocation until the issue is answered, and caller-owned native temporaries stay allocation-pending with no boundedness claim. Only the witness program and its exit status per tier are recorded. | `notes/yw07b-evidence/stdlib/scratch-once/` (exit 0 / 139 / 139), `scratch-small/` (0 / 0 / 0), `scratch-escape/` (20 rounds: checked step budget, native 139, release 139); each `main.lu` + `run.log` | **wolf-lang#948** (native and release exit 139 where checked exits 0) |
 
 | G55 | **The terminal mode word cannot read or set ONLCR.** `RAW_OUTPUT=0` enables OPOST only (`wolf_rt/src/term.rs:212-215` at v0.2.35). | yw08's line-oriented raw REPL; C `tty.c:514-531` enables OPOST and ONLCR | Keep OPOST on. ONLCR cannot be repaired when it was initially off; no subprocess workaround and no full-flag parity claim. The ordinary-default PTY goldens pass. | `notes/yw08-evidence/onlcr/probe.py`, `run.log`, `C.bytes`, `wolf.bytes`: isolated child PTYs with ONLCR cleared before exec; both exit 0, C prints CRLF and the port bare LF | **wolf-lang, to file by the orchestrator**: `notes/yw08-evidence/onlcr/issue.txt`; an `os_term` output-flag surface carrying ONLCR or an opaque/raw termios word, including restoration |
-| G56 | **The native tier lowers a dense integer `match` as a compare chain**: 60 literal arms, each op read from a 1,000,000-entry list so the dispatch cannot be hoisted, cost 1.4 / 4.3 / 7.4 ns per op at arms 0 / 30 / 59 on native and a flat 1.5 / 1.6 / 1.6 ns on release. | yw07b/yw08 (the Fletch VM's 57-arm dispatch; part of R-yw07b-1's native MISS rows, 60-194x) | none in source: the release tier dispatches by table, and the native tier is a named backend MISS | `notes/yw08-evidence/perf/witness-match/` (`main.lu`, `run.sh`, `run.log`; kasumi 12-15, three runs per tier) | **wolf-lang, to file by the orchestrator** (native codegen: a jump table for a dense integer `match`) |
+| G56 | **The native tier lowers a dense integer `match` as a compare chain**: 60 literal arms, each op read from a 1,000,000-entry list so the dispatch cannot be hoisted, cost 1.4 / 4.3 / 7.4 ns per op at arms 0 / 30 / 59 on native and a flat 1.5 / 1.6 / 1.6 ns on release. | yw07b/yw08 (the Fletch VM's 57-arm dispatch; part of R-yw07b-1's native MISS rows, 60-194x) | none in source: the release tier dispatches by table, and the native tier is a named backend MISS | `notes/yw08-evidence/perf/witness-match/` (`main.lu`, `run.sh`, `run.log`; the Linux build host 12-15, three runs per tier) | **wolf-lang, to file by the orchestrator** (native codegen: a jump table for a dense integer `match`) |
 | G57 | **Release codegen of the 4,747-instruction dispatch loop is fragile, and its per-instruction helpers never inline at WIR level.** `fl_read8`/`fl_push`/`fl_pop`/`fl_read16` carry effect-token parameters and several blocks, so `wolf_wir`'s inliner skips them (`inline.rs:22-27`, `decide()`); the summary keeps them as call edges of `fl_vm_exec`. In a small loop the call costs 2-4% on release (15% native); in the VM, writing the 43 call sites inline by hand makes fib24/fib27 1.8x SLOWER, and moving the cold arms out moves no row beyond host drift. | yw08 (yew#77, R-yw08-3) | none adopted; the rows stay named MISS (`tools/perf-fletch-misses.txt`) | `notes/yw08-evidence/perf/witness-inline/` (reduced: the small-loop half); `notes/yw08-evidence/perf/experiments/` (the VM half, not reduced: `inline-exec.py` regenerates the variant from `src/fl/vm.lu`, `summary.txt`, the logs); `perf/profile/named.txt` (counts by name) | **wolf-lang, to file by the orchestrator** (release codegen: why the inline variant of one large function doubles its cost; whether the token-parameter rule should admit small multi-block leaves) |
 
 
@@ -252,7 +252,7 @@ means a ruling is asked (§6), `bug` means a defect with a witness,
 | G59 | **A process's argv is `List[str]`, so a path that is not UTF-8 cannot be an argument.** sagitta hands git the path's bytes as one argv element after `--` (`fussmode.c`'s verbs through `yew_git_spawn`); a Linux file name is bytes. | yw13 (F mode's verbs, the context menus' path targets), yw13b (s53's blame and diff of such a file) | `process.from_argv(List[str])` and `os_spawn_job(str, List[str], …)`: no byte argument. The porcelain parser, the fuss tree and the commit carry the bytes (`git.git_parse_status` keeps every path a `List[byte]`, held to C's own parser in `notes/yw13-evidence/porcelain-diff/`); only the spawn cannot. | `src/edit_fusscommands_test.lu`'s filename matrix: C's fifth name `a\x80b` is parsed, built into the tree and committed by its bytes; F mode's stage, diff and blame of its row refuse with C's `select a valid workspace path` (`fusscmds.lu`'s `fuss_selected_path`, R-yw13-7) | **wolf-lang, to file by the orchestrator** (a byte argv: `from_argv_bytes(List[List[byte]])`, or an OS-string argument) |
 | G60 | **No pseudo-terminal opener.** sagitta's `test_job_handover` gives the handed-over child a pty (`posix_openpt`, `grantpt`, `unlockpt`, `ptsname`) to prove it inherits the terminal and becomes its foreground group. | yw13 (s52 §11's synchronous handover) | no `openpt` in `std.term`, `std.process` or the prelude; `process.start_foreground` takes a tty the program already holds. | `src/edit_jobhandover_test.lu`: the stdio leg PASSes (the child is the test re-executed); the two terminal legs SKIP by name, naming G60 (R-yw13-8) | **wolf-lang, to file by the orchestrator** (`os_pty_open() -> (master, slave_path)`) |
 | G61 | **`time_now_ms` counts from the process's start; C's `CLOCK_MONOTONIC` from the host's boot.** A stamp C derives from a field still zero (`ed->now_ms` before the loop's first turn) is already past when C's loop starts; the port's is not. | yw13 (F mode's opening frame at a directory launch, `fussmode.c:1066-1070`) | `time_now_ms()` is 0 at `main`; no boot-relative clock. The port keeps wolf's origin (the tests pass `time_now_ms()` into the job ticks, so the editor's clock must share it) and ends a pre-loop opening frame at the loop's first turn (`fuss_mode_enter`, R-yw13-6). | `startup_directory_workspace` (`ptc_wait_sync_pairs(c, 1U)`): with the frame stamped 0 + 16 ms the port painted the opening frame twice (`sync_pairs=2`); ended at the first turn it passes byte for byte | nothing to file: the port answers C's observable order (a `clock_boot_ms` would let the stamp's arithmetic match too) |
-| G62 | **On the native tier a field read through a `mut` place loads the whole root aggregate, and the WIR builder's LIFO delete walks the whole function on every peephole hit.** `edit.git_invalidate` (`if ed.git.refresh_inflight`, four source lines) is 3,222 WIR lines: one `ptr.off` and one load per leaf of `Ed`, 1,352 of each; `Function::truncate_to_mark` (`crates/wolf_wir/src/ir.rs` at 0.2.36) retains over every block's instruction list on each fold, identity or GVN hit (`build.rs`'s `ins`), so a function's build is quadratic in its size. | yw13 (`Ed` carried git's and F mode's state inline: 1,107 leaves at trunk, 1,355 with them) | perf over a native `edit_block_test` build: `truncate_to_mark` 21 % of the samples at trunk, 25 % with the two inline, regalloc2's bundle allocation 15 % and 18 %; `--emit=wir` 185 MB and 247 MB, the sum over functions of the squared size up 65 % for 10 % more source. The port keeps `ed.git` and `ed.fuss` as one-element lists (`ed.git[0]` is `ed->git`), so `Ed` carries six leaves for them. | `edit_block_test`, native, `--no-cache`, kasumi 12–15: trunk 160.7 s, the two inline 238.4 s, boxed 171.0 s (codegen 80.4, 118.6 and 80.6 s); CI at `54ebe37` (run 41500851220) put `unit (shard 2/6)` past its 120 minutes and `port (ubuntu-latest)` past its 60 | **wolf-lang, to file by the orchestrator** (read a field at its address, not by loading the root; LIFO delete without the per-block retain) |
+| G62 | **On the native tier a field read through a `mut` place loads the whole root aggregate, and the WIR builder's LIFO delete walks the whole function on every peephole hit.** `edit.git_invalidate` (`if ed.git.refresh_inflight`, four source lines) is 3,222 WIR lines: one `ptr.off` and one load per leaf of `Ed`, 1,352 of each; `Function::truncate_to_mark` (`crates/wolf_wir/src/ir.rs` at 0.2.36) retains over every block's instruction list on each fold, identity or GVN hit (`build.rs`'s `ins`), so a function's build is quadratic in its size. | yw13 (`Ed` carried git's and F mode's state inline: 1,107 leaves at trunk, 1,355 with them) | perf over a native `edit_block_test` build: `truncate_to_mark` 21 % of the samples at trunk, 25 % with the two inline, regalloc2's bundle allocation 15 % and 18 %; `--emit=wir` 185 MB and 247 MB, the sum over functions of the squared size up 65 % for 10 % more source. The port keeps `ed.git` and `ed.fuss` as one-element lists (`ed.git[0]` is `ed->git`), so `Ed` carries six leaves for them. | `edit_block_test`, native, `--no-cache`, the Linux build host 12–15: trunk 160.7 s, the two inline 238.4 s, boxed 171.0 s (codegen 80.4, 118.6 and 80.6 s); CI at `54ebe37` (run 41500851220) put `unit (shard 2/6)` past its 120 minutes and `port (ubuntu-latest)` past its 60 | **wolf-lang, to file by the orchestrator** (read a field at its address, not by loading the root; LIFO delete without the per-block retain) |
 
 **yw07b float-host rulings (R-yw07b-2 and R-yw07b-3, coordinator under
 ruling #118, subject to override):** Linux glibc C is the float-seam oracle.
@@ -598,7 +598,7 @@ maintainer.
   answer is a process abort or a hang, which no golden reaches); (B) a
   STOP until C is fixed.
 - **R-yw07b-9 — the Fletch VM's release MISS rows, asked (recommend A).**
-  `tools/run-perf-fletch --release` at the tree of `3bb5f11` (kasumi CPUs
+  `tools/run-perf-fletch --release` at the tree of `3bb5f11` (the Linux build host CPUs
   8–11, C's `perf_fletch` rows from the same run) puts 11 of 13 rows over
   the 2× bar: fib24 4.18, map10k 3.28, motion100k 2.24, startup 3.84,
   motion_dispatch 2.39, fib27 4.29, map_heavy 5.34, strbuild_join 3.96,
@@ -670,7 +670,7 @@ maintainer.
   the 5,000 ms bound. (B) the other port fuzzers' shape, a whole-run `timeout`
   only. Recommended A.
 - **R-yw08-7 — the port's Fletch perf baseline.** (A) the maximum over three
-  control sessions on kasumi, implemented (`tools/perf-fletch-baseline.txt`;
+  control sessions on the Linux build host, implemented (`tools/perf-fletch-baseline.txt`;
   session drift reached 16% on one row); (B) one session, which flags the host;
   (C) wait for yw15's designated quiet host (Sprint 56's model). Recommended A
   until yw15, which recalibrates.
@@ -702,7 +702,7 @@ maintainer.
   `tools/perf-fletch-baseline.txt`, the named-MISS ledger); `insert_100k` is
   C's report-only row, recorded. `perf_record`, `perf_batch` and the script
   suite's wall time are recorded beside C's from one run
-  (`tools/run-perf-campaign07`). Timing is advisory on hosted CI; kasumi under
+  (`tools/run-perf-campaign07`). Timing is advisory on hosted CI; the Linux build host under
   `taskset` in a container is the record. At yw09's head four editor rows are
   over 2× and named under yew#89 (`config_load`, `config_reload_500`,
   `motion_editor`, `query_cur_pos`), as is `perf_record`'s tap overhead
@@ -906,7 +906,7 @@ maintainer.
   fix of G62.
 - **R-yw13-11 — `fletch/macrolib_scan_200` named MISS on yew#77, ruled.**
   yw09 measured it at 1.89-1.98x and left it off the ledger. At this lane's
-  head (kasumi CPUs 0-3, release, wolf 0.2.36) a gauntlet record's second
+  head (the Linux build host CPUs 0-3, release, wolf 0.2.36) a gauntlet record's second
   perf step read 2.012x MISS (port median 1,830,110 ns, min 1,789,746;
   C 909,742).
   Five isolated runs of the row at the same head, port median (min) / C:
@@ -1052,7 +1052,7 @@ One paragraph each; yw01's is drafted in full
   (`tools/check-fletch-goldens`), the dump differentials
   (`tools/check-fl-dump`), `tools/smoke-fl`, and the three fuzzers against
   C's drivers, and the executed-opcode traces (`tools/check-fl-trace`).
-  The perf rows are recorded beside C's on kasumi (`tools/run-perf-fletch`).
+  The perf rows are recorded beside C's on the Linux build host (`tools/run-perf-fletch`).
   Every row above 2× is a named MISS (R-yw07b-9;
   `notes/yw07b-fletch-core.md`). The GC-stress run's wolf/C ratio is
   1.807.
@@ -1138,7 +1138,7 @@ One paragraph each; yw01's is drafted in full
   (M-YW12). Gaps: G5.
 - **yw15 — performance** (s56, s57 and its audit; `src/util/prof.c`,
   `rss.c`, `calib.c`, `tests/perf/`, `tests/size/`). Every gate in
-  `budgets.txt` measured on kasumi beside C yew, the ratios recorded,
+  `budgets.txt` measured on the Linux build host beside C yew, the ratios recorded,
   the ratchet proposed; the size ledger; the static profile through
   muzzle when it links yew. Gate: every ratio within 2x (M-YW13), a
   ruling on each ratchet. Gaps: G8.
