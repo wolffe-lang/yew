@@ -1556,7 +1556,12 @@ mode differ, in `tools/goldens-exit-divergences.txt`.
   beside 233): on a supported terminal it reads as no selection. Here
   quiver-dark and quiver-16 select in #34507a (2.26:1 in truecolor, 3.10:1 at
   256 colours) and quiver-light in #84b0f4 (2.21:1 against white); the tab and
-  menu roles keep #2c313a. In 256 colours and truecolor `draw_sel_style` also
+  menu roles keep #2c313a. quiver-dark and quiver-light are C's files, so each
+  carries its one changed `sel` row as a declared delta
+  (`tests/runtime-theme-colours.delta.json`): `tools/check-runtime` applies the
+  rows to C's copy and compares the result to the port's byte for byte
+  (`tools/check-theme-delta`, rows in `tools/check-theme-delta-test.py`);
+  quiver-16 is this port's own. In 256 colours and truecolor `draw_sel_style` also
   has a floor: a selection background under 2.0:1 against the theme's UI
   background, as the tier shows the two (`term.render_contrast_x100`, WCAG
   relative luminance, rounded), or either one unset, turns reverse, so a theme
