@@ -71,7 +71,7 @@
  *                      summary, then applied to both buffers
  *
  * and C's own rename sessions (tests/pty/registry.c's sagitta 47 cases), whose
- * goldens also hold the document's syntax colouring (yw10's):
+ * goldens also hold the document's syntax colouring (the highlighting port's):
  *
  *   lspg_rename_summary      the summary panel over a dirty file
  *   lspg_rename_apply        Enter: applied, the sentence
@@ -1202,7 +1202,7 @@ static void case_lspf_rename_files(PtyCtx *c)
 /* C's own sagitta 47 rename sessions (registry.c:9820-10042: fakelsp beside the
  * editor binary, `alpha.c` made dirty first), kept as screens instead of
  * held to a golden: the goldens also hold the document's syntax colouring
- * (the typed `!` is C's operator colour), which is yw10's, and these rows
+ * (the typed `!` is C's operator colour), which is the highlighting port's, and these rows
  * compare everything else. After KEYS the row waits for WAIT to show or
  * for GONE to leave (the panel's key hint: C's own unknown-key check,
  * registry.c:10014-10016). */
