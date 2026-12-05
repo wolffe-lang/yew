@@ -8,11 +8,11 @@ The format follows Keep a Changelog; the port has no release yet.
 ### Selections stand apart on 256-colour and truecolor terminals (2026-12-05)
 
 - A selection is now painted in a blue that stands apart from the
-  background: #34507a in the dark themes, #84b0f4 in the light one. It used
+  background: #34507a in the dark theme, #84b0f4 in the light one. It used
   to be #2c313a beside the #12141a background, which on many screens looked
   like no selection at all. On 16-colour terminals, the PAX console and with
   NO_COLOR, selections were already shown in reverse video, and still are,
-  in the text's own colours.
+  black on light grey on the console.
 - A theme whose selection colour is too close to its background (under
   2.0:1) now has its selections shown in reverse video as well.
 - This is a deliberate difference from the C editor, which keeps the old
