@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import re
 import select
 import signal
 import struct
@@ -38,13 +39,71 @@ CASES = [
     'ctrl-alt-repeat-frontier', 'keyboard-definition-control',
     'ctrl-click-definition', 'ctrl-shift-click-menu', 'right-click-menu',
     'ctrl-shift-duplicate-menu',
+    'selection-sgr-ghostty', 'selection-sgr-ghostty-ssh', 'selection-sgr-256',
+    'selection-sgr-console', 'selection-sgr-nocolor',
 ]
+
+# The terminal each SGR row runs under, as the terminal itself sets it: no
+# YEW_COLORS, so the tier is the editor's own detection. Ghostty over ssh
+# keeps TERM but loses COLORTERM; the PAX console is TERM=linux.
+SGR_TERMS = {
+    'selection-sgr-ghostty': {'TERM': 'xterm-ghostty', 'COLORTERM': 'truecolor'},
+    'selection-sgr-ghostty-ssh': {'TERM': 'xterm-ghostty'},
+    'selection-sgr-256': {'TERM': 'xterm-256color'},
+    'selection-sgr-console': {'TERM': 'linux', 'PAX': '1'},
+    'selection-sgr-nocolor': {'TERM': 'xterm-256color', 'NO_COLOR': '1'},
+}
+# A selected cell stands apart from its unselected neighbour by reverse video,
+# or by a background at least this contrast ratio (WCAG relative luminance).
+SGR_FLOOR = 2.0
+# The canonical sixteen the editor quantizes to (src/term/render.lu ansi_rgb).
+ANSI16 = [(0,0,0),(128,0,0),(0,128,0),(128,128,0),(0,0,128),(128,0,128),(0,128,128),(192,192,192),
+          (128,128,128),(255,0,0),(0,255,0),(255,255,0),(0,0,255),(255,0,255),(0,255,255),(255,255,255)]
+CUBE = [0,95,135,175,215,255]
+
+
+def color_rgb(color):
+    """A VT colour as RGB; None for the terminal's own default."""
+    if color[0] == 'rgb':
+        return tuple(color[1:4])
+    if color[0] == 'index':
+        n = color[1]
+        if n < 16:
+            return ANSI16[n]
+        if n < 232:
+            n -= 16
+            return (CUBE[n//36], CUBE[n//6%6], CUBE[n%6])
+        return (8+10*(n-232),)*3
+    return None
+
+
+def luminance(rgb):
+    def linear(c):
+        s = c/255
+        return s/12.92 if s <= .04045 else ((s+.055)/1.055)**2.4
+    r, g, b = (linear(c) for c in rgb)
+    return .2126*r+.7152*g+.0722*b
+
+
+def contrast(a, b):
+    """The contrast ratio of two VT colours; 1.0 when either is the default."""
+    a, b = color_rgb(a), color_rgb(b)
+    if a is None or b is None:
+        return 1.0
+    hi, lo = sorted((luminance(a), luminance(b)), reverse=True)
+    return (hi+.05)/(lo+.05)
+
+
+def stands_apart(cell, neighbour):
+    """Whether a selected cell's style is visible beside an unselected one."""
+    style = cell[1]
+    return 7 in style[2] or contrast(style[1], neighbour[1][1]) >= SGR_FLOOR
 
 class Infra(Exception):
     pass
 
 class Session:
-    def __init__(self, binary, runtime, root, colors='256', lsp=False):
+    def __init__(self, binary, runtime, root, colors='256', lsp=False, terminal=None):
         self.root = root
         root.mkdir(parents=True, exist_ok=False)
         (root/'home').mkdir()
@@ -57,6 +116,9 @@ class Session:
                'TERM': 'xterm-256color', 'LANG': 'C.UTF-8',
                'YEW_COLORS': colors, 'YEW_RUNTIME_DIR': str(runtime),
                'YEW_CLIPBOARD': 'none', 'YEW_OSC52': 'off'}
+        if terminal is not None:
+            del env['YEW_COLORS']
+            env.update(terminal)
         if lsp:
             target = root/'target.txt'
             target.write_text('DEFINITION_TARGET\n')
@@ -242,6 +304,18 @@ def contract(name,s):
         changed=sum(a!=b for a,b in zip(before[:5],after[:5]))
         require(changed==5,f'{changed}/5 selected cells visibly changed')
         require(before[5]==after[5],'unselected neighbor changed')
+    elif name.startswith('selection-sgr-'):
+        before=[s.vt.cells[s.y,s.x+i] for i in range(6)]
+        mark=len(s.raw)
+        s.selected()
+        after=[s.vt.cells[s.y,s.x+i] for i in range(6)]
+        sent=sorted(set(m.group().decode() for m in re.finditer(rb'\x1b\[[0-9;:]*m',bytes(s.raw[mark:]))))
+        if before[5]!=after[5]:raise Infra('unselected neighbour control changed')
+        apart=sum(stands_apart(c,after[5]) for c in after[:5])
+        ratio=contrast(after[0][1][1],after[5][1][1])
+        require(apart==5,f'{apart}/5 selected cells stand apart: selected {after[0][1]} beside '
+                f'{after[5][1]}, contrast {ratio:.2f}:1 under {SGR_FLOOR}:1, no reverse; '
+                f'SGRs sent {sent!r}')
     elif name in ('copy-internal-paste','cut-internal-paste','copy-retains-selection','cut-origin-I','replace-typing-origin-I'):
         s.selected()
         if name=='replace-typing-origin-I':
@@ -312,6 +386,12 @@ def self_test():
     e=sgr_events(b'\x1b[<20;7;2M\x1b[<20;7;2m')
     checks.append(('wire-ctrl-shift-retained', len(e)==2 and all(x['mods']==20 and x['button']==0 for x in e) and e[-1]['release']))
     checks.append(('wire-right-not-control', sgr_events(b'\x1b[<2;7;2M')[0]['button']==2 and sgr_events(b'\x1b[<16;7;2M')[0]['mods']==16))
+    dark,sel,rev=('rgb',18,20,26),('rgb',44,49,58),('rgb',52,80,122)
+    checks.append(('contrast-adjacent-dark-shades', abs(contrast(sel,dark)-1.41)<.01 and not stands_apart(('a',(('default',),sel,())),('b',(('default',),dark,())))))
+    checks.append(('contrast-visible-selection', stands_apart(('a',(('default',),rev,())),('b',(('default',),dark,())))))
+    checks.append(('contrast-reverse-stands-apart', stands_apart(('a',(('index',7),('index',0),(7,))),('b',(('index',7),('index',0),())))))
+    checks.append(('contrast-indexed-ramp', abs(contrast(('index',236),('index',233))-1.42)<.01))
+    checks.append(('contrast-default-is-unknown', contrast(('default',),dark)==1.0))
     for name,ok in checks:print(('PASS ' if ok else 'FAIL ')+name)
     return 0 if all(ok for _,ok in checks) else 1
 
@@ -334,7 +414,7 @@ def main():
         try:
             colors=name.rsplit('-',1)[1] if name.startswith('selection-visible-') else '256'
             lsp='definition' in name or 'click-menu' in name
-            s=Session(a.binary,a.runtime,a.output/name,colors,lsp)
+            s=Session(a.binary,a.runtime,a.output/name,colors,lsp,SGR_TERMS.get(name))
             contract(name,s)
         except AssertionError as error:kind,detail='FAIL',str(error)
         except (Infra,OSError,ValueError,IndexError) as error:kind,detail='ERROR',str(error)
