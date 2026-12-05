@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""fakeserver: a deterministic language server for the yw11a PTY rows.
+"""fakeserver: a deterministic language server for the #111 PTY rows.
 
     fakeserver.py MODE [MARKER]
 
@@ -22,7 +22,7 @@ MODE:
   hang       never answers initialize (the editor's deadline fires)
   deaf       serves as mirror but never answers shutdown and ignores exit
 
-The feature modes (yw11b) serve full sync and the capabilities named:
+The feature modes (#112) serve full sync and the capabilities named:
   null       hover, definition, references, documentSymbol: every one
              answered `null`
   error      the same four, every one answered with error -32603, then a
@@ -45,7 +45,7 @@ The feature modes (yw11b) serve full sync and the capabilities named:
              definition on line 1 and the call on line 6) and
              src/other.lu, not open (the call on its line 2)
 
-yw15's mode:
+#114's mode:
   root       full sync, no features: initialize's rootUri (and rootPath)
              written to MARKER, one per line, before it is answered: the
              root the editor resolved for the document it opens with
