@@ -5,7 +5,9 @@ Each case loads the tool afresh, so a missing tool is each case's own red.
 """
 import importlib.machinery
 import importlib.util
+import os
 from pathlib import Path
+import subprocess
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -52,6 +54,22 @@ class ThemeDelta(unittest.TestCase):
         other = [dict(DELTA[0], new='        sel: { bg: "#ffffff", mono: "reverse" },')]
         with self.assertRaisesRegex(ValueError, "difference"):
             tool().verify(C, PORT, other, "themes/fixture.fl")
+
+
+class CheckRuntime(unittest.TestCase):
+    """tools/check-runtime itself: both of C's theme files go through their
+    declared rows, not skipped and not compared byte for byte unadorned.
+    Needs the oracle tree prepared (tools/oracle --prepare-only)."""
+
+    def test_check_runtime_checks_both_c_theme_files(self):
+        if not (ROOT / "target/oracle/sagitta/runtime/themes").is_dir():
+            self.fail("no prepared oracle tree: run tools/oracle --prepare-only first")
+        run = subprocess.run(["sh", "tools/check-runtime"], cwd=ROOT, capture_output=True, text=True,
+                             env=dict(os.environ, SHELL="/bin/sh"))
+        out = run.stdout + run.stderr
+        self.assertEqual(run.returncode, 0, out[-2000:])
+        for name in ("themes/quiver-dark.fl", "themes/quiver-light.fl"):
+            self.assertIn("PASS runtime-theme-delta " + name, out)
 
 if __name__ == "__main__":
     unittest.main()
