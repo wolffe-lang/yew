@@ -538,7 +538,7 @@ The format follows Keep a Changelog; the port has no release yet.
 - The macOS oracle leg's `build perf_cmdcomp harnesses` step has a 90-minute cap,
   up from 60: twelve runs took 39 to 58 minutes and a trunk run was cut at 60
   (#144).
-- The yw06 pty cases step sets `YEW_PTY_QUIET_SCALE=4`, as the goldens selftest
+- The #52 pty cases step sets `YEW_PTY_QUIET_SCALE=4`, as the goldens selftest
   does, so `startup_multiple_files` waits longer for its picker on a slow runner
   (#145). `ci/macos-split-test.py` holds both settings.
 
@@ -549,7 +549,7 @@ The format follows Keep a Changelog; the port has no release yet.
   failed inside its `ubuntu:24.04` container with `GLIBC_2.42` not found
   (#142). `ci/legs-test.py` L7 now fails on any floating `ubuntu-latest`.
 
-### yw19 — `:!yew PATH` opens in the running editor (2026-11-15)
+### #131 — `:!yew PATH` opens in the running editor (2026-11-15)
 
 - `:!yew PATH` with a relative PATH is read where the shell would read it:
   in the directory the persistent session last reported (after `:!cd
@@ -610,7 +610,7 @@ The format follows Keep a Changelog; the port has no release yet.
   old/new row and reason, and checked exactly against the pinned oracle.
 
 
-### yw18 — a language server that cannot start is reported once (2026-11-15)
+### #130 — a language server that cannot start is reported once (2026-11-15)
 
 - yew#127: with a file open whose language server is not installed (a
   `.sh` file and no `bash-language-server`), the failure was reported
@@ -632,7 +632,7 @@ The format follows Keep a Changelog; the port has no release yet.
   `tools/execfail-pax-image` (the same question on a PAX live image under
   QEMU, COM1 a slow UART, reading `/proc/pax-boot`'s dropped count).
 
-### yw11c — the LSP rows wait for what they capture (2026-11-08)
+### #123 — the LSP rows wait for what they capture (2026-11-08)
 
 - A picker the LSP rows open from the command line (the diagnostic list,
   references, symbols) is kept as any repaint draws it: HOME, then the
@@ -645,12 +645,12 @@ The format follows Keep a Changelog; the port has no release yet.
 - The hang, slow, deaf, crash and edit-and-undo rows and C's half of the
   keys help row wait on what they check instead of fixed delays.
 
-### yw13 — FUSS: the git layer and F mode (2026-10-29 to 11-09)
+### #120 — FUSS: the git layer and F mode (2026-10-29 to 11-09)
 
-- Built on r41q's pin (wolf 0.2.36 / lupin 0.1.58, trunk `1218169e`),
-  then rebased onto trunk `3a9983e` (yw13r) with the LSP client, the
-  sweep and the keys help in. The diff viewer opens yw11b's floating
-  panel, so yw13's own copy of it and of `test_panel` are gone; F mode's
+- Built on #101's pin (wolf 0.2.36 / lupin 0.1.58, trunk `1218169e`),
+  then rebased onto trunk `3a9983e` (#120) with the LSP client, the
+  sweep and the keys help in. The diff viewer opens #112's floating
+  panel, so #120's own copy of it and of `test_panel` are gone; F mode's
   prompt answers as input kind 3 (LSP rename has 2); the document menu
   shows the LSP section, then the git section, as C does; the keys help
   lists F mode as entered, and a git command still refused names Sprint
@@ -666,17 +666,17 @@ The format follows Keep a Changelog; the port has no release yet.
   stage as C does, and `mkxy.sh` leaves out its two non-UTF-8 records,
   whose checks SKIP by name with the shell's reason. On Linux both run in
   full.
-- s51, the git layer (`edit.git`, the pure `git` module): the
+- sagitta 51, the git layer (`edit.git`, the pure `git` module): the
   availability probe, the verb table as the only argv path, the pinned
   environment, repository detection, the `status --porcelain=v2
   --branch -z` grammar byte for byte (held to sagitta's own parser over
   40 real-repository streams and every one of 2,461 truncations), the
   status cache on the wall clock, the taxonomy and `ed.git.info`;
-  `test_gitcache`'s 30 s51 cases, `git_layer.c`'s six checks and two
+  `test_gitcache`'s 30 sagitta 51 cases, `git_layer.c`'s six checks and two
   port rows over `tests/fixtures/git/` (sagitta's `mkrepo.sh` verbatim,
   and `mkxy.sh`: every unmerged XY, copies, intent-to-add, a submodule,
   non-UTF-8 names).
-- s52, F mode: entry and exit, the fuss tree and its items, the glyph
+- sagitta 52, F mode: entry and exit, the fuss tree and its items, the glyph
   table, depth navigation, type-to-jump (C's W4 clear), the verb keymap,
   refresh keeping the collapsed state and the selection, untracked
   directories on demand, the drawer, the typed confirmations, the
@@ -704,7 +704,7 @@ The format follows Keep a Changelog; the port has no release yet.
   run as `oracle-cmdcomp`, so the leg's three release builds of the editor
   fit its cap again; every row is kept on both legs.
 
-### yw15 — the keys help, and wolf lsp by default (2026-11-07)
+### #114 — the keys help, and wolf lsp by default (2026-11-07)
 
 - `ed.keys` (`A-?`, or `A-S-/` from a kitty-protocol terminal), yew's own:
   every mode's bindings in the list picker, each row the mode, the keys,
@@ -727,7 +727,7 @@ The format follows Keep a Changelog; the port has no release yet.
 ### yw11b2 — the LSP client's features (2026-11-06)
 
 - sagitta's `src/mod/lsp/` features, pickers, highlight and rename and
-  `src/ui/panel.c` (s47): `lsp.features` (the location, symbol,
+  `src/ui/panel.c` (sagitta 47): `lsp.features` (the location, symbol,
   highlight, hover and signature parsers), `edit.panel` (the floating
   panel), `edit.lsp_features`, `edit.lsp_pickers`, `edit.lsp_highlight`
   and `edit.lsp_rename`; hover and signature help with its auto-trigger,
@@ -751,17 +751,17 @@ The format follows Keep a Changelog; the port has no release yet.
 - Completion and the shadow are yw11b1's, a change of their own; the
   symbol index waits for yw10's syntax and refuses by name until then.
 
-### yw11a — the LSP client core and diagnostics (2026-11-05)
+### #111 — the LSP client core and diagnostics (2026-11-05)
 
 - sagitta's `src/mod/lsp/` json, jsonrpc, client, sync and diag, and
-  lsp.c's boundary as far as diagnostics need (s45, s46): `lsp.json`,
+  lsp.c's boundary as far as diagnostics need (sagitta 45, sagitta 46): `lsp.json`,
   `lsp.jsonrpc`, `lsp.client`, `lsp.sync`, `edit.lsp_client`,
   `edit.lsp_diag` and `edit.lsp`; the language by path from the pin's
   builtin detection table (`edit.syn_paths`, `tools/gen-syn-paths`,
   `tools/check-syn-paths`) until highlighting lands.
 - Unit files for the JSON parser and writer, the JSON-RPC framing and
   table, URIs, capabilities, the lifecycle, sync, diagnostics and the
-  config table; the eight `lsp_diag_*` PTY goldens over the demo's s46
+  config table; the eight `lsp_diag_*` PTY goldens over the demo's sagitta 46
   scenes and `tests/script/lsp_sync.fl`, by name.
 - The oracle rows (`tools/run-lsp-rows`): C yew and the port against
   the same `wolf lsp` and the same fake server (`tools/lsp-rows/`),
@@ -769,7 +769,7 @@ The format follows Keep a Changelog; the port has no release yet.
   incremental sync, a crash, a malformed frame, a slow and a silent
   initialize, and a server that never shuts down.
 
-### yw14 — the sweep: the red nightly and the correctness backlog (2026-11-04)
+### #110 — the sweep: the red nightly and the correctness backlog (2026-11-04)
 
 - The pin kept at wolf 0.2.36 / lupin 0.1.58 (still the latest releases).
 - The nightly (yew#49, yew#90): the macOS port leg was red every night
@@ -803,7 +803,7 @@ The format follows Keep a Changelog; the port has no release yet.
   (yew#33: C yew saves the same bytes), `runtime-pty.py` clears its root
   (yew#99).
 
-### r41q — the pin to wolf 0.2.36 / lupin 0.1.58 (2026-11-01)
+### #101 — the pin to wolf 0.2.36 / lupin 0.1.58 (2026-11-01)
 
 - The pin moves to wolf 0.2.36 / lupin 0.1.58 and the bundled wolf-std
   `78b9d3cb` (the release API read twice, every archive hashed twice); no
@@ -812,24 +812,24 @@ The format follows Keep a Changelog; the port has no release yet.
   `env_args_bytes`. wolf-lang#948's E1010 at `fl/gc.lu` (yew#98) comes
   after this tag.
 
-### yw08 — the Fletch prompt, its bug report, the ledger and the perf gates (2026-10-26)
+### #88 — the Fletch prompt, its bug report, the ledger and the perf gates (2026-10-26)
 
 - The pin kept at wolf 0.2.35 / lupin 0.1.56 (the latest releases, read
   at launch and at the takeover).
-- `yew fl` with a terminal (s32 §2–§5): the prompt over the shared
-  TextBuf/Cursor primitives (s32 C1), `fl` history, multiline
+- `yew fl` with a terminal (sagitta 32 §2–§5): the prompt over the shared
+  TextBuf/Cursor primitives (sagitta 32 C1), `fl` history, multiline
   continuation, the `:`-commands, result printing shared with `flcli`,
   the terminal restored on every exit; `test_fl_repl`'s 10 cases and the
   `s32_repl_session` / `s33_hello_world_repl` goldens by name.
-- The structured exit-4 report (s32 §9): `fl_chunk_check`, the report
+- The structured exit-4 report (sagitta 32 §9): `fl_chunk_check`, the report
   from a reserved 4 KiB buffer, `--selftest-fl-bug`,
   `YEW_FL_DUMP_BAD_CHUNK`, the thirteen guards; `test_fl_chunkcheck`'s 5
   cases, `s32_bug_restores_the_terminal`, fourteen `yew fl` smoke rows.
-- `fuzz_fl_vm` (s32 §8): its report line C's driver's at 200,000 inputs,
+- `fuzz_fl_vm` (sagitta 32 §8): its report line C's driver's at 200,000 inputs,
   a per-input watchdog, and a tally floor so a driver that skips its body
   cannot pass.
-- The coverage gate and ledger (s33 §3–§4) through sagitta's own script
-  against the port; the Fletch bench gate (s33 §5): C's two-condition
+- The coverage gate and ledger (sagitta 33 §3–§4) through sagitta's own script
+  against the port; the Fletch bench gate (sagitta 33 §5): C's two-condition
   regression rule, the budgets policy, a the Linux build host baseline and a
   named-MISS ledger (eleven release rows over 2×, yew#77), in CI with
   timing advisory and sanity hard.
@@ -838,50 +838,50 @@ The format follows Keep a Changelog; the port has no release yet.
   a checked trap's conform-run record (yew#78); `tools/check-fmt` names
   every non-canonical file.
 
-### yw06 — workspace, finder and mouse (2026-10-23)
+### #52 — workspace, finder and mouse (2026-10-23)
 
 - yw05-tail first (PR #46); the pin kept at wolf 0.2.34 / lupin 0.1.55 /
-  wolf-std `e036bec` (0.2.35 tagged after the pin commit: yw07's bump).
+  wolf-std `e036bec` (0.2.35 tagged after the pin commit: #65's bump).
   The oracle tools run C yew with fresh scratch homes (yew#11,
   `tools/lib-test-env.sh`, `tools/check-test-env`) and a perf harness that
   does not compile is a hard step (yew#44).
-- Workspace identity and the session state (s25): the workspace key, `:`
+- Workspace identity and the session state (sagitta 25): the workspace key, `:`
   history scoped by it, the frozen v1 schema over the hand codec
-  (`ws.state_lit` and `fl_emit`/`fl_parse`, bytes throughout, R-yw06-1),
+  (`ws.state_lit` and `fl_emit`/`fl_parse`, bytes throughout),
   restore, the commands, recovery and the debounced atomic save; the
   corpus 22/4/20, the C↔port differential byte-identical both ways;
   `fuzz_state` equal to C's driver at 100,000 cases × 4 seeds; G20's
   closure twin routed around by two local sorts until 0.2.35.
-- The startup plan (s56.5 §1, §6): resume, files, `--workspace`, a
+- The startup plan (sagitta 56.5 §1, §6): resume, files, `--workspace`, a
   directory launch, restore before the files.
-- The finder (s26): the walk (an explicit stack, C's measured
+- The finder (sagitta 26): the walk (an explicit stack, C's measured
   `.gitignore` disk quirks, R-yw06-10), the matcher, the incremental
   filter with its bounded top-k and sliced rescan, the one picker and
   its file, buffer, undo-branch and command instances, type-to-jump;
   `fuzz_gitignore` equal to C's; `perf_finder` within 1.35× C.
-- The mouse (s27, s57.13–s57.15, s57.22): one router at the pin's state,
+- The mouse (sagitta 27, sagitta 57.13–57.15, sagitta 57.22): one router at the pin's state,
   the context menus and their rows, drag with its previews, the strip's
   scroll and drag-to-spawn; `fuzz_mouse` equal to C's at 400,000 events.
-- `:!yew FILE` inside yew (s57.11); s57.12's goldens gated.
+- `:!yew FILE` inside yew (sagitta 57.11); sagitta 57.12's goldens gated.
 - The gates: the 81 reachable campaign-05 goldens by name, M-YW5's
   trials (`tools/run-trials`: twenty resume cycles, the restore after
   SIGKILL, SIGSEGV and a closed terminal, the state differential both
   ways), the checked machine one case at a time as a CI job
   (`tools/check-test-cases`), the walk's listings against C's
   (`tools/check-walk-listings`); the fuzzy fuzzer's staging fixed for
-  `ws`'s new imports; yw07's contract drafted.
+  `ws`'s new imports; #65's contract drafted.
 
-### yw05 — panes, tabs and groups, and the 0.2.34 bump (2026-10-22)
+### #34 — panes, tabs and groups, and the 0.2.34 bump (2026-10-22)
 
 - The toolchain to wolf 0.2.34 / lupin 0.1.55 / wolf-std `e036bec`, every
-  gap yw01–yw04 met adopted: one `os_signal_wait_fds` over the terminal,
+  gap #6–#19 met adopted: one `os_signal_wait_fds` over the terminal,
   the jobs' descriptors and the signals (the `VTIME` interim, the drain,
   the fine wait and the deadline-first turn gone; the burst pair gated on
   macOS again); `RAW_CR | RAW_OUTPUT` in the raw mode (the LF-as-Enter
   interim gone); `os_term_restore_at_exit` registered and `ABORT`
   listened; `fs_sync`/`fs_sync_dir` at C's sites (every acceptance
   deleted); `fs_realpath`; the clipboard writer and reader forked as C's.
-- yw04's job half over the wait: `job.c`'s table, the stream, the footers
+- #19's job half over the wait: `job.c`'s table, the stream, the footers
   and badge, the region filter both ways (its stdin through a forked
   writer), `:r !`, the `*jobs*` table, the persistent session, the
   generator, `--help` and fish jobs. Campaign 04: 104 of 104 gated by name.
@@ -889,23 +889,23 @@ The format follows Keep a Changelog; the port has no release yet.
   ratio C's float bits through `util.f32`, the checked machine having no
   `f32`), the region registry in full, glyphs, `pane_cmds`, borders and
   dim-inactive, click-to-focus and the border drag; tabs in full with the
-  strip engine, its overflow and s57.8's modern strip; tab groups
+  strip engine, its overflow and sagitta 57.8's modern strip; tab groups
   (facsimile's model: membership on the tab, deferred tabs, groupnav, the
   New/Edit picker, from-dir as far as campaign 05 reaches); every startup
-  file its own tab. The s22, s23, s24 and s57.8 goldens gated by name;
-  `startup_multiple_files` recorded on the `:buffers` picker (s26, yw06).
-- Allocation-free hot paths (R-yw03-7 A): the document rows, gutter,
+  file its own tab. The sagitta 22, sagitta 23, sagitta 24 and sagitta 57.8 goldens gated by name;
+  `startup_multiple_files` recorded on the `:buffers` picker (sagitta 26, #52).
+- Allocation-free hot paths: the document rows, gutter,
   statusline, prompt row, overlay and strip controls drawn into storage
   the editor owns (`edit.drawbufs`), byte-identical: a `:` key keeps
   ~21 KB where it kept ~208 KB, a line move ~0.5 KB where it kept ~74-121 KB.
 - Fuzzers against C's own drivers (`tools/fuzz-{panes,tabs,groups}`), the
   2× tools `tools/run-perf-panes-tabs` (two panes, fifty buffers, the tab
-  switch) and `tools/run-perf-jobstream`; yw06's contract drafted.
+  switch) and `tools/run-perf-jobstream`; #52's contract drafted.
 
-### yw04 — execute and search (2026-10-21)
+### #19 — execute and search (2026-10-21)
 
 - Campaign 04 ported at wolf 0.2.33: the full `:` prompt replacing
-  yw03's narrow one (`edit.cmdline` with its history, grammar and ranges,
+  #16's narrow one (`edit.cmdline` with its history, grammar and ranges,
   completion engine, ranked menu, ghost, hint, pager, selection and the
   readline set; `edit.cmdparse`, `edit.cmdhist`, `edit.cmdcomp`,
   `edit.menu`, `edit.region`, `edit.cmdedit`, `edit.readline_cmds`,
@@ -916,7 +916,7 @@ The format follows Keep a Changelog; the port has no release yet.
   `text.jumpring`); the shell completion engine and the synchronous job
   route (`edit.shctx`, `compspec` over the 24 runtime specs, `compgen`,
   `comphelp`, `compfish`, `shell`, `shell_cmds`, `job`, `shsession`), the
-  job half refusing by name until `os_signal_wait_fds` (R-yw04-1).
+  job half refusing by name until `os_signal_wait_fds`.
 - 83 of campaign 04's 104 PTY goldens gated by name (M-YW4), the 21 others
   recorded by owner; campaign 03's 62 unchanged. The live-editor kill9 lane
   over the port's editor (`tools/torture-live`, the replica's `--live` and
@@ -929,7 +929,7 @@ The format follows Keep a Changelog; the port has no release yet.
   (`tools/run-perf-{cmdcomp,re,search,search-session}`); the regex golden
   table and the shell corpora drift-checked against the pin.
 
-### yw02 — the text engine (2026-10-20)
+### #7 — the text engine (2026-10-20)
 
 - Campaign 02 ported into `text`: the piece tree with its snapshots,
   iterators, checker and grapheme index (`text.piece`); byte-exact load
@@ -963,7 +963,7 @@ The format follows Keep a Changelog; the port has no release yet.
   (G33), `undo_dump` into one buffer; the tests and tools keep their log
   and state off the host's.
 
-### yw01 — the terminal and the first paint (2026-10-19)
+### #6 — the terminal and the first paint (2026-10-19)
 
 - The toolchain pin moved to wolf 0.2.33 / wolf-std `cceda63`.
 - Campaign 01 ported: `term.tty` (raw mode through `os_term_set_mode`,
@@ -988,7 +988,7 @@ The format follows Keep a Changelog; the port has no release yet.
   cannot clear (`ICRNL`/`OPOST`, not a campaign-01 blocker) and the
   timed multi-descriptor wait (wolf-lang#795).
 
-### yw00 — the map, the harness, the repo (2026-10-19)
+### #1 — the map, the harness, the repo (2026-10-19)
 
 - The repository: GPL-3.0-only with the wolf Training Data Permission;
   `sagitta.pin` naming the oracle (tenseleyFlow/sagitta `9ace98c2`);
@@ -1006,7 +1006,7 @@ The format follows Keep a Changelog; the port has no release yet.
   lossless escape policy, grapheme segmentation, widths) with a wolf
   generator over `ucd/16.0.0/` and sagitta's unit tests one for one;
   `tools/run-fuzz-unicode`, the bounded seeded fuzzer (wolf has no
-  `fuzz` verb) holding s02's nine invariants over 200,000 mutations and
+  `fuzz` verb) holding sagitta 02's nine invariants over 200,000 mutations and
   the exhaustive three-byte space; `tools/run-perf-unicode`, the
   campaign's gates measured beside C yew.
 - `src/yew.lu`: `--version` as C yew prints it; every other path
