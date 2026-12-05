@@ -5,7 +5,7 @@ The old run's seeds, campaign switches, native selections, byte counts and
 advisory/hard-gate distinction are unchanged. Negative controls below reject
 missing work, smaller campaigns, larger fan-out and a stale artifact handoff.
 
-yw13 split the linux oracle leg too: its perf_cmdcomp harness build and the
+#120 split the linux oracle leg too: its perf_cmdcomp harness build and the
 2x gate that runs it are the oracle-cmdcomp job's, which runs where the
 linux oracle leg runs; macOS still builds the harness in oracle for
 macos-perf. The controls also refuse the harness built on linux in both
@@ -123,7 +123,7 @@ def validate(text):
     # (45075029709) and 255.6 (45129915974): 318 and 333, under GitHub's
     # 360-minute ceiling for a hosted job.
     assert "    timeout-minutes: ${{ matrix.os == 'macos-latest' && 333 || 318 }}\n" in oracle
-    # yw11b: the port job's Linux legs are its `tools/build --all` and a
+    # #112: the port job's Linux legs are its `tools/build --all` and a
     # minute of checks. At 8967813 (run 42362461870) the ubuntu leg was cut
     # at its 60-minute cap mid-build on the first attempt and took 49
     # minutes on the second; 92e49f5's took 55, trunk's 7009fb2 37
@@ -188,7 +188,7 @@ def validate(text):
     assert "          name: macos-cmdcomp\n" in mcc and "if-no-files-found: error" in mcc
     assert "PERF_PREBUILT" not in mcc, "the measurement stays in macos-perf"
     # yew#145: startup_multiple_files snapshots 50 ms after the last output; the
-    # yw06 cases step waits four times as long, as tools/goldens-selftest does. This
+    # #52 cases step waits four times as long, as tools/goldens-selftest does. This
     # guards the setting only; it cannot show the flake gone on a slow runner.
     yw06 = [b for n, b in steps(oracle) if n.startswith("goldens, campaign 05's workspace, finder and mouse")]
     assert len(yw06) == 1 and "        env:\n          YEW_PTY_QUIET_SCALE: 4\n" in yw06[0], "the yw06 cases step's quiet scale"

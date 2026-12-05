@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ci/nightly-red.sh — a red nightly opens an issue (tl28, ruling #92; brought
-# to yew by tl30, the macOS cap, with the nightly it reports on).
+# to yew by #21, the macOS cap, with the nightly it reports on).
 #
 #   REPO=owner/name WORKFLOW=<the workflow's name> RUN_URL=<the run> \
 #     GH_TOKEN=... ci/nightly-red.sh
