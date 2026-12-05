@@ -341,14 +341,19 @@ which tries again; `:lsp.info` says why it is off.
 
 ## The rules in brief
 
-Reading sagitta is allowed and expected (every commit on it is the
-maintainer's); every wolf unit cites what it ports. Clean-room for
+Reading sagitta is allowed and expected (it is the same author's
+work); every wolf unit cites what it ports. Clean-room for
 everything else: never another editor's source, never fackr's crates,
 never a regex, JSON, HTTP or VT library's source. No dependencies but
 wolf-std. Unicode tables are generated from `ucd/` by a wolf program,
 checked in, with a drift check. Every wolf, std or lupin gap is filed
 upstream with a witness and listed in the map; the port never works
 around a compiler bug silently. `CONTRIBUTING.md` has the rest.
+
+The work notes and evidence records once kept under `notes/` are in the
+history at 5018e29e; a comment that cites one reads it with
+`git show 5018e29e:<path>`. The few a workflow, test or tool runs are
+still under `notes/`.
 
 ## Licence
 
