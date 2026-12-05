@@ -44,7 +44,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "strbuild_concat")) a.src = SRC_CONCAT;
     else if (!strcmp(argv[1], "join5k")) a.src = SRC_JOIN_5K;
     else if (!strcmp(argv[1], "list_sort")) a.src = SRC_LIST_SORT;
-    /* yw09 (R-yw09-3 A): the six editor rows, perf_fletch.c:1076-1131. */
+    /* #91: the six editor rows, perf_fletch.c:1076-1131. */
     else if (!strcmp(argv[1], "config_load")) {
         FILE *fp;
         long size;
