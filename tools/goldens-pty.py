@@ -11,6 +11,10 @@ alone in the original cwd, C's own snapshot comparison unchanged, with
 YEW_PTY_EXIT_KEYS set to the row's keys, which the pinned harness hook
 (tests/oracle-harness/exit-keys.json) sends before the case's quit helper.
 It must still exit cleanly within its budget. No other run sees the variable.
+
+A case in both tables has a frame of the port's and an exit of the port's:
+it runs alone in the shadow cwd against its port snapshot, with the exit
+row's keys, and both lines are printed. Either half off is the runner's red.
 """
 import hashlib
 import os
@@ -96,8 +100,6 @@ def shadow(tree, out, rows):
 def run(tree, binary, demo, filt, excluded, listing, exit_listing=None):
     names, rows = entries(tree, listing)
     exits = exit_entries(tree, exit_listing)
-    both = rows.keys() & exits.keys()
-    if both: raise ValueError("a case is both a frame and an exit divergence: " + ", ".join(sorted(both)))
     selected = {name for name in names if filt in name and name not in excluded}
     if not selected: raise ValueError("filter selected no cases")
     env = dict(os.environ, YEW_PTY_BUDGET_MS="1350000", YEW_PTY_CASE_BUDGET_MS="20000")
@@ -111,7 +113,7 @@ def run(tree, binary, demo, filt, excluded, listing, exit_listing=None):
     if normal:
         env.update(YEW_PTY_FILTER=filt, YEW_PTY_EXCLUDE=",".join(sorted(excluded | rows.keys() | exits.keys())))
         status |= subprocess.run(cmd, cwd=tree, env=env).returncode
-    for case in sorted(selected & exits.keys()):
+    for case in sorted(selected & (exits.keys() - rows.keys())):
         ruling, keys = exits[case]
         one = dict(env, YEW_PTY_FILTER=case, YEW_PTY_EXCLUDE=",".join(sorted(names - {case})),
                    YEW_PTY_EXIT_KEYS=keys)
@@ -122,9 +124,13 @@ def run(tree, binary, demo, filt, excluded, listing, exit_listing=None):
         cwd = shadow(tree, ROOT / "target/oracle/divergent-pty", rows)
         for case in sorted(divergent):
             ruling, _ = rows[case]
-            env.update(YEW_PTY_FILTER=case, YEW_PTY_EXCLUDE=",".join(sorted(names - {case})))
-            status |= subprocess.run(cmd, cwd=cwd, env=env).returncode
+            one = dict(env, YEW_PTY_FILTER=case, YEW_PTY_EXCLUDE=",".join(sorted(names - {case})))
+            if case in exits:
+                one["YEW_PTY_EXIT_KEYS"] = exits[case][1]
+            status |= subprocess.run(cmd, cwd=cwd, env=one).returncode
             print(f"DIVERGES ({ruling}) {case}", flush=True)
+            if case in exits:
+                print(f"DIVERGES-EXIT case={case} reason={exits[case][0]}", flush=True)
     return status
 
 if __name__ == "__main__":
