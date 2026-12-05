@@ -20,7 +20,7 @@ the style legend). Three checks, one line each screen:
            that in the document area (below the tab line, above the
            statusline, right of the gutter) a cell's foreground colour,
            bold and italic are not compared: they are syntax colouring,
-           which is yw10's and not ported. Underline, undercurl, strike,
+           which is the highlighting port's and not ported. Underline, undercurl, strike,
            dim, reverse and the background are compared everywhere, so a
            diagnostic's attributes are held exactly.
 
