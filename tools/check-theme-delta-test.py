@@ -48,5 +48,10 @@ class ThemeDelta(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "old row"):
             tool().verify(C, PORT, stale, "themes/fixture.fl")
 
+    def test_a_declared_row_whose_new_line_is_not_the_port_s_is_refused(self):
+        other = [dict(DELTA[0], new='        sel: { bg: "#ffffff", mono: "reverse" },')]
+        with self.assertRaisesRegex(ValueError, "difference"):
+            tool().verify(C, PORT, other, "themes/fixture.fl")
+
 if __name__ == "__main__":
     unittest.main()
