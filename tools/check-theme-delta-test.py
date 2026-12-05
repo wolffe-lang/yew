@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+"""Controls for tools/check-theme-delta: C's theme files plus declared rows.
+
+Each case loads the tool afresh, so a missing tool is each case's own red.
+"""
+import importlib.machinery
+import importlib.util
+from pathlib import Path
+import unittest
+
+ROOT = Path(__file__).resolve().parent.parent
+TOOL = ROOT / "tools/check-theme-delta"
+
+C = """{
+    ui: {
+        bg: "@bg", fg: "@fg",
+        sel: { bg: "#2c313a", mono: "reverse" },
+        cursor: { bg: "@fg", fg: "@bg", mono: "reverse" },
+    },
+}
+"""
+OLD = '        sel: { bg: "#2c313a", mono: "reverse" },'
+NEW = '        sel: { bg: "#34507a", mono: "reverse" },'
+PORT = C.replace(OLD, NEW)
+DELTA = [{"role": "sel", "old": OLD, "new": NEW, "reason": "Paint a selection that stands apart."}]
+
+
+def tool():
+    loader = importlib.machinery.SourceFileLoader("check_theme_delta", str(TOOL))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+class ThemeDelta(unittest.TestCase):
+    def test_declared_rows_reproduce_the_port_file(self):
+        tool().verify(C, PORT, DELTA, "themes/fixture.fl")
+
+    def test_an_undeclared_change_is_refused(self):
+        port = PORT.replace('cursor: { bg: "@fg"', 'cursor: { bg: "#ffffff"')
+        with self.assertRaisesRegex(ValueError, "undeclared"):
+            tool().verify(C, port, DELTA, "themes/fixture.fl")
+
+
+if __name__ == "__main__":
+    unittest.main()
