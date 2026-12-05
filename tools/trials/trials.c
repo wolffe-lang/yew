@@ -1,13 +1,13 @@
 /*
- * yw06 (R-yw06-3 = A): M-YW5's automated twins of the field boxes the
- * port can answer today — "Workspace resume in anger" (s42 §10 :495,
+ * #52 (R-yw06-3 = A): M-YW5's automated twins of the field boxes the
+ * port can answer today — "Workspace resume in anger" (sagitta 42 §10 :495,
  * >= 20 cycles) and the restore trials of "Zero data loss" / "Terminal
  * restore in the field" (:469, :476) — written over sagitta's own PTY
- * harness at 9ace98c2 (tests/pty/harness.c, the s25 helpers of
+ * harness at 9ace98c2 (tests/pty/harness.c, the sagitta 25 helpers of
  * tests/pty/registry.c:6230-6400); a gate of its own (tools/run-trials),
  * never a golden.
  *
- * registry.c is included whole so its static s25 helpers are in scope;
+ * registry.c is included whole so its static sagitta 25 helpers are in scope;
  * its case table is renamed out of the way and this file's four cases
  * are the runner's table. Each case builds s25_resume_exact's arrangement
  * (six files, three grouped, two panes, a CJK cursor, a scrolled view, two
@@ -22,7 +22,7 @@
  *   trial_restore_hangup    signal / its terminal closed (SIGHUP, the
  *                           kernel's signal to the controlling process);
  *                           the reopened grid is the arrangement exactly —
- *                           a fatal path saves nothing (s25 §5), so what
+ *                           a fatal path saves nothing (sagitta 25 §5), so what
  *                           comes back is the last save, whole
  *
  *   trial_cross_differential  the arrangement built and saved by THIS
@@ -31,7 +31,7 @@
  *                           the same saved document: both grids the
  *                           first's, both second saves byte-identical but
  *                           for `saved_at`; tools/run-trials then compares the
- *                           two directions' first saves (s25's C<->port
+ *                           two directions' first saves (sagitta 25's C<->port
  *                           differential, both ways)
  *
  * Signals go only to the editor this runner spawned, inside the lane's
