@@ -693,7 +693,7 @@ The format follows Keep a Changelog; the port has no release yet.
   `ed.git` and `ed.fuss` are one-element lists, so `Ed` keeps trunk's
   leaf count: the native tier loads all of `Ed` for a field read through
   `mut ed` (G62), and inline the two had made a native edit build 1.5×
-  slower (kasumi: 238 s, boxed 171 s, trunk 161 s).
+  slower (the Linux build host: 238 s, boxed 171 s, trunk 161 s).
 - `tools/check-perf-cmdcomp-build`'s fixture tree makes `src/git`, and
   `tools/check-staged-modules` holds every harness fixture to the modules
   its harness stages; `red.sh` runs the checkout that holds it.
@@ -830,7 +830,7 @@ The format follows Keep a Changelog; the port has no release yet.
   cannot pass.
 - The coverage gate and ledger (s33 §3–§4) through sagitta's own script
   against the port; the Fletch bench gate (s33 §5): C's two-condition
-  regression rule, the budgets policy, a kasumi baseline and a
+  regression rule, the budgets policy, a the Linux build host baseline and a
   named-MISS ledger (eleven release rows over 2×, yew#77), in CI with
   timing advisory and sanity hard.
 - yew#12 retired (integer `!` for every mask clear); the yew#55
@@ -978,7 +978,7 @@ The format follows Keep a Changelog; the port has no release yet.
 - The gates: every campaign-01 PTY case green by name against the
   port's demo (CI, `tools/goldens --demo`), `version` and `help` rows;
   the 2× gate (`tools/run-perf-latency`, `tools/perf-demo/measure.py`)
-  as an announced advisory on the hosted runner, 1.51 / 1.03 on kasumi.
+  as an announced advisory on the hosted runner, 1.51 / 1.03 on the Linux build host.
 - The idiom: the environment is a value (`term.Env`), no function value
   crosses a module boundary (the release tier's ledger); a test that
   imports a sibling module lives at the package root
