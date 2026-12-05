@@ -6,7 +6,8 @@ Do not add them to the default passing suite or treat a failure as an expected
 success. Each implementation stage can adopt its rows when it fixes them.
 
 Adopted so far: `escape-origin-I`, `escape-origin-W`, `escape-origin-B`,
-`cut-origin-I`, `copy-internal-paste` and `cut-internal-paste` run in
+`cut-origin-I`, `copy-internal-paste`, `cut-internal-paste` and the five
+`selection-sgr-*` rows run in
 `tools/editing-row`'s full run (`--case selection-adopted-rows` alone), and
 the observer's `--self-test` in its `--selftest`. Every other row stays held.
 
@@ -25,8 +26,9 @@ control or infrastructure failure. The JSON result, raw terminal bytes and
 child metrics remain in the output directory. A process exit of zero alone is
 not a contract pass. No real clipboard backend or network server is used.
 
-The 23 rows cover mode restoration from Insert/Word/Block, 16/256/truecolor
-selection visibility, copy/cut and internal paste without a system clipboard,
+The 28 rows cover mode restoration from Insert/Word/Block, 16/256/truecolor
+selection visibility, the selection's SGR bytes under real terminal settings,
+copy/cut and internal paste without a system clipboard,
 insert-origin replacement, initial line selection, Alt-click cursors,
 Ctrl+Alt+Up/Down and repeated vertical additions, keyboard and Ctrl-click
 navigation, empty-selection boundaries confined to the active pane,
@@ -34,6 +36,15 @@ duplicate-press idempotence, and context
 menus on Ctrl+Shift+click and right-click. Existing
 correct behavior is a positive control, not a manufactured failure. The fake
 language server records requested positions and returns a local target file.
+
+The five `selection-sgr-*` rows run with the settings a terminal itself gives:
+Ghostty (`TERM=xterm-ghostty`, `COLORTERM=truecolor`), Ghostty over ssh
+(`TERM=xterm-ghostty` alone), `xterm-256color`, the PAX console (`TERM=linux`,
+`PAX=1`) and `NO_COLOR`. No `YEW_COLORS` is forced, so the tier is the
+editor's own detection. Each reads the SGR bytes behind the five selected
+cells: every one must carry reverse video, or a background at least 2.0:1
+(WCAG relative luminance) against the unselected neighbour's. A failure
+prints the styles, the ratio and the SGR sequences the selection sent.
 
 The child starts with a fresh HOME, explicit `/bin/sh`, no workspace config,
 and the provided runtime. **Do not use `--clean`: it loads only the panic
