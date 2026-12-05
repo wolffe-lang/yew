@@ -1,5 +1,5 @@
 /*
- * #52 (R-yw06-3 = A): M-YW5's automated twins of the field boxes the
+ * #52: M-YW5's automated twins of the field boxes the
  * port can answer today — "Workspace resume in anger" (sagitta 42 §10 :495,
  * >= 20 cycles) and the restore trials of "Zero data loss" / "Terminal
  * restore in the field" (:469, :476) — written over sagitta's own PTY

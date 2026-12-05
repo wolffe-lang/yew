@@ -1,5 +1,5 @@
 /*
- * re-golden-dump — sagitta's Sprint 20 golden match table
+ * re-golden-dump — sagitta's sagitta 20 golden match table
  * (tests/unit/re_golden.h, 188 rows at 9ace98c2) as the data file the
  * port's test_re_match replays (tests/fixtures/search/re_golden.txt), so
  * the rows stay ONE table: compiled against the oracle tree's own header
