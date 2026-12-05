@@ -7,7 +7,7 @@ its scripting language Fletch) — ported to wolf, **oracle-tested with
 explicit interaction improvements**, so
 that [PAX](https://github.com/wolffe-lang/pax)'s console has an editor
 built in its own language and wolf has its largest real program. Track
-12 of the planning repo (`sprints/yew/index.md`, ruling #89).
+12 of the planning repo (`sprints/yew/index.md`).
 
 ## The oracle
 
@@ -37,9 +37,9 @@ number from the same run, and a 2x gate holds from the first paint.
 
 ## Status
 
-Campaigns 00 to 07 of sagitta's fifteen (yw00 to yw09), campaign 09's
+Campaigns 00 to 07 of sagitta's fifteen (#1 to #91), campaign 09's
 language server client (yw11) and campaign 11's git layer and F mode
-(yw13), at wolf
+(#120), at wolf
 0.2.42 (lupin 0.1.63): `util` and `unicode` (tables generated from `ucd/16.0.0/`,
 identical to sagitta's); the terminal (raw mode, the input decoder, the
 cell grid and damage renderer, the restore on every exit path); the text
@@ -70,12 +70,12 @@ statusline, as the cursor's hint and in a list with jumps, so `wolf lsp`
 works in the editor; and its features: hover and signature help in a
 floating panel, the four gotos, references, document symbols, document
 highlight and rename. Completion follows. FUSS, the git layer and F mode
-(campaign 11, s51 and s52): git as a subprocess through a fixed verb
+(campaign 11, sagitta 51 and sagitta 52): git as a subprocess through a fixed verb
 table, its environment pinned and its `status --porcelain=v2` grammar
 parsed byte for byte, a status cache on the wall clock; F mode's tree and
 drawer, depth navigation, type-to-jump, the verbs with their typed
 confirmations, the commit editor, the pickers, the actions palette and the
-diff viewer; s53's hunks, blame and diff view are yw13b's.
+diff viewer; sagitta 53's hunks, blame and diff view are yw13b's.
 Highlighting's engine (campaign 08, first stage): syntax definitions are
 compiled as data into the same tables C builds (each first-stage
 definition's `yew syn dump FILE --tables` is byte for byte C's), and an
