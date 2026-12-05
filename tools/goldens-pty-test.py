@@ -197,14 +197,59 @@ class ExitDivergences(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     harness.exit_entries(self.tree, self.exits)
 
-    def test_a_case_cannot_be_both_a_frame_and_an_exit_divergence(self):
+    def both(self, frame_reason="approved: Show the frame this editor draws."):
+        """List `exits` as a frame divergence too, its port snapshot `port frame`."""
         snap = self.root / "tests/divergences/exits.golden"
-        snap.parent.mkdir(parents=True)
+        snap.parent.mkdir(parents=True, exist_ok=True)
         snap.write_text("port frame\n")
-        self.frames.write_text("exits\truling #135\ttests/divergences/exits.golden\t" + hashlib.sha256(self.cgold.read_bytes()).hexdigest() + "\n")
-        with patch.object(harness.subprocess, "run", return_value=type("Result", (), {"returncode": 0})()), contextlib.redirect_stdout(io.StringIO()):
-            with self.assertRaisesRegex(ValueError, "both"):
-                harness.run(self.tree, "port", "demo", "", set(), self.frames, self.exits)
+        self.frames.write_text("exits\t" + frame_reason + "\ttests/divergences/exits.golden\t"
+                               + hashlib.sha256(self.cgold.read_bytes()).hexdigest() + "\n")
+        return frame_reason
+
+    def test_a_case_in_both_tables_runs_alone_in_the_shadow_with_its_keys(self):
+        # Its frame is the port's snapshot and its exit the row's keys: one run,
+        # in the shadow tree, with both halves named.
+        frame_reason = self.both()
+        seen = []
+        def run(cmd, cwd, env):
+            seen.append((cwd, dict(env), (cwd / "tests/pty/goldens/exits.golden").read_text()))
+            return type("Result", (), {"returncode": 0})()
+        output = io.StringIO()
+        with patch.object(harness.subprocess, "run", side_effect=run), patch.dict(os.environ, YEW_PTY_EXIT_KEYS="stale"), contextlib.redirect_stdout(output):
+            self.assertEqual(harness.run(self.tree, "port", "demo", "", set(), self.frames, self.exits), 0)
+        plain = [s for s in seen if s[1].get("YEW_PTY_FILTER") != "exits"]
+        listed = [s for s in seen if s[1].get("YEW_PTY_FILTER") == "exits"]
+        self.assertEqual(len(plain), 1)
+        self.assertIn("exits", plain[0][1]["YEW_PTY_EXCLUDE"].split(","))
+        self.assertNotIn("YEW_PTY_EXIT_KEYS", plain[0][1])
+        self.assertEqual(len(listed), 1)
+        cwd, env, golden = listed[0]
+        self.assertNotEqual(cwd, self.tree)
+        self.assertEqual(golden, "port frame\n")
+        self.assertEqual(env["YEW_PTY_EXIT_KEYS"], "esc")
+        self.assertIn("exits_wide", env["YEW_PTY_EXCLUDE"].split(","))
+        self.assertNotIn("YEW_PTY_UPDATE", env)
+        self.assertIn("DIVERGES (" + frame_reason + ") exits", output.getvalue())
+        self.assertIn("DIVERGES-EXIT case=exits reason=" + self.reason, output.getvalue())
+        self.assertEqual(self.cgold.read_text(), "C frame\n")
+
+    def test_a_case_in_both_tables_fails_when_either_half_diverges(self):
+        self.both()
+        halves = {
+            # The frame half: the snapshot the shadow names is not what it drew.
+            "frame": lambda cwd, env: 1 if env.get("YEW_PTY_FILTER") == "exits" and
+                (cwd / "tests/pty/goldens/exits.golden").read_text() == "port frame\n" else 0,
+            # The exit half: keys that do not leave H time out.
+            "exit": lambda cwd, env: 1 if env.get("YEW_PTY_EXIT_KEYS") == "right" else 0,
+        }
+        for half, verdict in halves.items():
+            with self.subTest(half=half):
+                if half == "exit":
+                    self.exits.write_text(self.row.replace("\tesc\n", "\tright\n"))
+                def run(cmd, cwd, env, verdict=verdict):
+                    return type("Result", (), {"returncode": verdict(cwd, env)})()
+                with patch.object(harness.subprocess, "run", side_effect=run), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(harness.run(self.tree, "port", "demo", "exits", set(), self.frames, self.exits), 1)
 
     def test_the_checked_in_table_names_the_one_approved_exit(self):
         listing = PROJECT / "tools/goldens-exit-divergences.txt"
