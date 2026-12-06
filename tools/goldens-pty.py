@@ -116,14 +116,17 @@ def run(tree, binary, demo, filt, excluded, listing, exit_listing=None):
     cmd = [str(tree / "build/pty_runner"), "--demo", demo, "--yew", binary]
     status = 0
     normal = selected - rows.keys() - exits.keys()
-    if normal:
+    # A plain case whose name holds a listed one's (s57_13_doc_menu_ascii holds
+    # s57_13_doc_menu) is skipped by the plain run's substring exclusion: it
+    # runs alone, in the original tree. The plain run happens only for the
+    # cases it can select; with none left the runner would answer "filter
+    # selected no cases", a red run.
+    listed = rows.keys() | exits.keys()
+    swallowed = {n for n in normal if any(d in n for d in listed) and not any(x in n for x in excluded)}
+    if normal - swallowed:
         env.update(YEW_PTY_FILTER=filt, YEW_PTY_EXCLUDE=",".join(sorted(excluded | rows.keys() | exits.keys())))
         status |= subprocess.run(cmd, cwd=tree, env=env).returncode
-    # A plain case whose name holds a listed one's (s57_13_doc_menu_ascii holds
-    # s57_13_doc_menu) was skipped by that substring exclusion: it runs once
-    # more, alone, in the original tree.
-    listed = rows.keys() | exits.keys()
-    for case in sorted(n for n in normal if any(d in n for d in listed) and not any(x in n for x in excluded)):
+    for case in sorted(swallowed):
         status |= subprocess.run(cmd, cwd=tree, env=dict(env, YEW_PTY_FILTER=case,
                                                          YEW_PTY_EXCLUDE=alone(names, case))).returncode
     for case in sorted(selected & (exits.keys() - rows.keys())):
