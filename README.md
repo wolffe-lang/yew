@@ -190,8 +190,19 @@ group labels. Named marks, macro registers and replayable library macros
 also have their own completion domains. Git commands that take a path
 complete workspace-relative paths, not paths outside the workspace.
 `:set NAME VALUE` completes that setting's boolean or enum values rather
-than values belonging to other settings. Syntax names and line-number
-styles also complete from the prompt.
+than values belonging to other settings. Theme names come from the selected
+runtime and your themes directory. `shadow.providers` completes `index`,
+`lsp` and `ai` inside one quoted value, preserving their order and omitting
+names already present. Syntax names, split directions, selection-kind words
+and line-number styles also complete from the prompt.
+
+The named `shell.run`, `shell.run_bg`, `shell.read`, `shell.filter` and
+`shell.term_run` commands complete inside their single command-string
+argument too. The prompt decodes its own quoting first, then completes the
+shell word with shell quoting. Accepted insertions remain one quoted prompt
+argument, with the caret inside it for the next shell word; existing suffix
+text is retained. This does not execute the command during completion or
+change the commands' execution rules.
 
 `:!yew FILE` completes file paths and opens the file in this editor.
 Absolute paths and `../` paths may leave the workspace: those files remain
