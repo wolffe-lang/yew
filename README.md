@@ -131,6 +131,10 @@ tools/oracle --unit              # C yew at the pin, gcc and clang, its unit sui
 tools/goldens --yew target/release/yew
 tools/check-fletch-goldens target/release/yew   # Fletch: 39 units, stressed and twice
 python3 -I tools/editing-row target/native/yew # byte-exact editing regressions through a PTY
+python3 -I tools/terminal-ui-row --self-test
+python3 -I tools/terminal-ui-row --binary target/native/yew --out target/ui-fresh --term xterm-ghostty
+                                 # source-free install, syntax cells, menu hover/click and strip motion
+                                 # also replay with --term linux; destination must be new
 python3 -I tests/theme16/matrix.py --binary target/native/yew --out target/theme16-fresh
                                  # theme startup, overrides and suppression; destination must be new
 tools/check-fletch-coverage target/release/yew  # the coverage gate and its ledger
