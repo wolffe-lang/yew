@@ -181,7 +181,9 @@ last candidate.
 
 Tab completes short and `ed.` command names, convenience aliases, and the
 `macro` and `prof` action names. `buf.open` completes file paths;
-`group.from_dir` completes directories. Git commands that take a path
+`group.from_dir` and `gnew` complete directories; `gadd` completes existing
+group labels. Named marks, macro registers and replayable library macros
+also have their own completion domains. Git commands that take a path
 complete workspace-relative paths, not paths outside the workspace.
 `:set NAME VALUE` completes that setting's boolean or enum values rather
 than values belonging to other settings. Syntax names and line-number
