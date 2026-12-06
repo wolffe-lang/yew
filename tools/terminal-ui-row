@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""Source-free install, syntax cells, strip motion and SGR menu replay.
+
+The supplied executable is copied to a fresh prefix/bin/yew. No loose runtime,
+config, dotfiles or terminal capability replies are supplied. Each child owns
+its HOME, runs with SHELL=/bin/sh and exits through editor commands. The ASCII
+fixture VT is shared read-only with selection tests; its 80x24 rows() helper is
+not used. Captures retain the complete wire and current cells at each phase.
+Exit 0 means all named assertions passed, 1 a semantic failure, 2 infrastructure.
+This is a host PTY replay, not proof of an SSH daemon or console's input bytes.
+"""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import pty
+import runpy
+import select
+import shutil
+import struct
+import sys
+import termios
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+VT = runpy.run_path(str(ROOT / 'tests/selection/terminal.py'))['VT']
+SAMPLE = '// colour witness\nif true { plain_word }\n'
+DOCUMENT = 'if true { plain_word }'
+
+
+def sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def sgr(button, x, y, release=False):
+    return f'\x1b[<{button};{x + 1};{y + 1}{"m" if release else "M"}'.encode()
+
+
+class Session:
+    def __init__(self, binary, out, term, rows, cols, count=1):
+        self.out, self.rows, self.cols = out, rows, cols
+        out.mkdir(parents=True, exist_ok=False)
+        self.cwd = out / 'prefix'
+        for name in ('bin', 'work', 'home', 'config', 'state', 'cache', 'tmp'):
+            (self.cwd / name).mkdir(parents=True)
+        installed = self.cwd / 'bin/yew'
+        shutil.copy2(binary, installed)
+        files = []
+        for i in range(count):
+            path = self.cwd / 'work' / (f'keyword-{i:02d}.lu')
+            path.write_text(SAMPLE)
+            files.append(str(path))
+        self.env = dict(HOME=str(self.cwd / 'home'), SHELL='/bin/sh', TERM=term,
+                        PATH='/usr/bin:/bin', LANG='C.UTF-8',
+                        XDG_CONFIG_HOME=str(self.cwd / 'config'),
+                        XDG_STATE_HOME=str(self.cwd / 'state'),
+                        XDG_CACHE_HOME=str(self.cwd / 'cache'),
+                        TMPDIR=str(self.cwd / 'tmp'), YEW_LOG=str(out / 'yew.log'),
+                        YEW_CLIPBOARD='none', YEW_OSC52='off')
+        self.raw = bytearray()
+        self.events = bytearray()
+        self.frames = {}
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
+            os.chdir(self.cwd / 'work')
+            os.execve(str(installed), [str(installed), '--clean', *files], self.env)
+        (out / 'pid').write_text(str(self.pid) + '\n')
+        self.status = None
+
+    def pump(self, seconds):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            ready, _, _ = select.select([self.fd], [], [], max(0, end - time.monotonic()))
+            if not ready:
+                break
+            try:
+                data = os.read(self.fd, 65536)
+            except OSError:
+                break
+            if not data:
+                break
+            self.raw.extend(data)
+
+    def send(self, data, pause=.15):
+        self.events.extend(data)
+        os.write(self.fd, data)
+        self.pump(pause)
+
+    def frame(self, name):
+        vt = VT()
+        vt.feed(bytes(self.raw))
+        rows = [''.join(vt.cells.get((y, x), (' ', None))[0]
+                        for x in range(self.cols)) for y in range(self.rows)]
+        (self.out / (name + '.raw')).write_bytes(self.raw)
+        (self.out / (name + '.txt')).write_text('\n'.join(rows) + '\n')
+        self.frames[name] = {'wire_bytes': len(self.raw),
+                             'wire_sha256': hashlib.sha256(self.raw).hexdigest()}
+        return vt, rows
+
+    def quit(self):
+        for _ in range(3):
+            self.send(b'\x1b', .12)
+        self.send(b':ed.quit_force\r', .2)
+        end = time.monotonic() + 4
+        while time.monotonic() < end:
+            self.pump(.05)
+            pid, status = os.waitpid(self.pid, os.WNOHANG)
+            if pid:
+                self.status = os.waitstatus_to_exitcode(status)
+                break
+        (self.out / 'session.raw').write_bytes(self.raw)
+        (self.out / 'input.raw').write_bytes(self.events)
+        os.close(self.fd)
+        if self.status is None:
+            raise RuntimeError(f'editor did not quit; recorded pid {self.pid}')
+        return self.status
+
+
+def find(rows, text):
+    matches = [(row.index(text), y) for y, row in enumerate(rows) if text in row]
+    if len(matches) != 1:
+        raise ValueError(f'expected one visible {text!r}, found {matches}')
+    return matches[0]
+
+
+def syntax(vt, rows, term):
+    x, y = find(rows[1:-2], DOCUMENT)
+    y += 1
+    keyword = [vt.cells[y, x + i][1] for i in range(2)]
+    p = x + DOCUMENT.index('plain_word')
+    plain = [vt.cells[y, p + i][1] for i in range(len('plain_word'))]
+    expected = ('index', 13) if term == 'linux' else ('rgb', 198, 120, 221)
+    return (all(s[0] == expected and 1 in s[2] for s in keyword)
+            and all(s[0] != expected for s in plain)), dict(keyword=keyword, plain=plain)
+
+
+def menu(session):
+    session.send(sgr(2, 4, 0))
+    session.send(sgr(2, 4, 0, True))
+    vt, rows = session.frame('menu-open')
+    x, y = find(rows, 'New Tab')
+    before = vt.cells[y, x][1]
+    mode_on = b'\x1b[?1003h' in session.raw
+    # Move to another enabled row first, then back. Both must repaint only
+    # the menu, preserving syntax and the tab cells outside its rectangle.
+    cx, cy = find(rows, 'Copy Path')
+    session.send(sgr(35, cx, cy))
+    moved, _ = session.frame('menu-copy-hover')
+    first_hover = moved.cells[cy, cx][1]
+    session.send(sgr(35, x, y))
+    hover, hover_rows = session.frame('menu-new-hover')
+    after = hover.cells[y, x][1]
+    changed = before != after and first_hover != vt.cells[cy, cx][1]
+    stable = all(hover_rows[r] == rows[r] for r in range(len(rows))
+                 if r not in (y, cy))
+    session.send(sgr(0, x, y))
+    session.send(sgr(0, x, y, True))
+    _, clicked = session.frame('menu-clicked')
+    click_ok = 'untitled' in clicked[0] and not any('New Tab' in r for r in clicked)
+    mode_off = session.raw.rfind(b'\x1b[?1003l') > session.raw.rfind(b'\x1b[?1003h')
+    # Open the new tab's menu and exercise the keyboard control as well.
+    nx = clicked[0].index('untitled')
+    session.send(sgr(2, nx, 0))
+    session.send(sgr(2, nx, 0, True))
+    _, rows = session.frame('menu-keyboard-open')
+    x, y = find(rows, 'New Tab')
+    session.send(sgr(35, x, y))
+    session.send(b'\x1b[A')
+    session.send(b'\x1b[B')
+    session.send(b'\r')
+    _, keyed = session.frame('menu-keyboard-clicked')
+    keyboard = keyed[0].count('untitled') == 2
+    return {'menu-enables-any-motion': mode_on,
+            'menu-hover-paints-target-row': changed,
+            'menu-hover-preserves-other-cells': stable,
+            'menu-left-release-invokes-row': click_ok,
+            'menu-close-disables-any-motion': mode_off,
+            'menu-arrows-enter-control': keyboard}
+
+
+def motion(session):
+    vt, rows = session.frame('strip-before-motion')
+    strip = {x: vt.cells.get((0, x)) for x in range(session.cols)}
+    preserved = True
+    ellipsis = []
+    # An overflowing strip requests all-motion mode. Visit both sides of the
+    # reported two-thirds boundary, the document and the strip itself.
+    mode_on = b'\x1b[?1003h' in session.raw
+    for y in range(session.rows):
+        for x in range(0, session.cols, 7):
+            session.send(sgr(35, x, y), .001)
+        session.pump(.015)
+        now = VT()
+        now.feed(bytes(session.raw))
+        preserved &= all(now.cells.get((0, x)) == strip[x] for x in strip)
+        ellipsis.extend((y, x) for x in range(session.cols)
+                        if now.cells.get((0, x), ('',))[0] == '…')
+    session.frame('strip-after-motion')
+    return {'strip-overflow-enables-any-motion': mode_on,
+            'strip-motion-preserves-tab-cells': preserved,
+            'strip-motion-leaves-no-ellipsis': not ellipsis}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--binary', required=True, type=Path)
+    p.add_argument('--out', required=True, type=Path)
+    p.add_argument('--rows', type=int, default=50)
+    p.add_argument('--cols', type=int, default=160)
+    p.add_argument('--term', choices=('linux', 'xterm-ghostty'), default='xterm-ghostty')
+    p.add_argument('--only', choices=('all', 'syntax', 'menu', 'motion'), default='all')
+    a = p.parse_args()
+    binary, out = a.binary.resolve(), a.out.resolve()
+    out.mkdir(parents=True, exist_ok=False)
+    results, sessions, details = {}, [], {}
+    receipt = dict(binary_sha256=sha(binary), runner_sha256=sha(__file__),
+                   vt_sha256=sha(ROOT / 'tests/selection/terminal.py'),
+                   term=a.term, rows=a.rows, cols=a.cols, probe_replies=False)
+    try:
+        for kind in ('syntax', 'menu', 'motion'):
+            if a.only not in ('all', kind):
+                continue
+            s = Session(binary, out / kind, a.term, a.rows, a.cols,
+                        count=18 if kind == 'motion' else 1)
+            sessions.append(s)
+            try:
+                s.pump(2)
+                vt, rows = s.frame('initial')
+                if kind == 'syntax':
+                    ok, pens = syntax(vt, rows, a.term)
+                    results['embedded-syntax-' + a.term] = ok
+                    details['syntax'] = pens
+                    results['source-free-runtime-layout'] = not (s.cwd / 'runtime').exists()
+                elif kind == 'menu':
+                    results.update(menu(s))
+                else:
+                    results.update(motion(s))
+            finally:
+                results[kind + '-editor-exits-zero'] = s.quit() == 0
+    except (OSError, ValueError, RuntimeError, KeyError) as error:
+        receipt['infrastructure_error'] = str(error)
+        print('INFRA ' + str(error), flush=True)
+        code = 2
+    else:
+        code = 0 if all(results.values()) else 1
+    receipt.update(results=results, details=details,
+                   sessions=[dict(environment=s.env, frames=s.frames, exit=s.status) for s in sessions])
+    (out / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
+    for name, ok in results.items():
+        print(('PASS ' if ok else 'FAIL ') + name, flush=True)
+    return code
+
+
+if __name__ == '__main__':
+    sys.exit(main())
