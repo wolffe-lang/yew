@@ -179,6 +179,18 @@ page if necessary. Up before entering the table still walks history.
 Down at the bottom still returns focus to the command line, keeping the
 last candidate.
 
+Tab completes short and `ed.` command names, convenience aliases, and the
+`macro` and `prof` action names. `buf.open` completes file paths;
+`group.from_dir` completes directories. Git commands that take a path
+complete workspace-relative paths, not paths outside the workspace.
+`:set NAME VALUE` completes that setting's boolean or enum values rather
+than values belonging to other settings. Syntax names and line-number
+styles also complete from the prompt.
+
+`:!yew FILE` completes file paths and opens the file in this editor.
+Absolute paths and `../` paths may leave the workspace: those files remain
+editable and save normally, but do not become entries in the FUSS tree.
+
 ## Syntax themes
 
 `theme` defaults to `"auto"`: it selects `quiver-16` for the active sixteen-colour
