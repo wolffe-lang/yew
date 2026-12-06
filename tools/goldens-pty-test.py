@@ -127,6 +127,24 @@ class Divergences(unittest.TestCase):
                 for case in ("plain", "ruled", "ruled_ascii"):
                     self.assertEqual(sum(runs(case, env) for _, env in calls), 1, f"{case} under {listed}")
 
+    def test_a_case_run_alone_that_holds_a_divergent_name_makes_no_empty_plain_run(self):
+        # `tools/goldens --case ruled_ascii` (exclusions: none hold it): the
+        # plain run's substring exclusion of `ruled` leaves the C runner no
+        # case, which it reports as "filter selected no cases", a red run.
+        (self.tree / "tests/pty/registry.c").write_text(" C(plain, x)\n C(ruled, y)\n C(ruled_ascii, z)\n")
+        (self.tree / "tests/pty/goldens/ruled_ascii.golden").write_text("C ascii\n")
+        names = ("plain", "ruled", "ruled_ascii")
+        calls = []
+        def run(cmd, cwd, env):
+            calls.append(dict(env))
+            keep = env.get("YEW_PTY_FILTER", "")
+            drop = [x for x in env.get("YEW_PTY_EXCLUDE", "").split(",") if x]
+            chosen = [n for n in names if keep in n and not any(x in n for x in drop)]
+            return type("Result", (), {"returncode": 0 if chosen else 1})()
+        with patch.object(harness.subprocess, "run", side_effect=run), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(harness.run(self.tree, "port", "demo", "ruled_ascii", set(), self.listing), 0)
+        self.assertEqual([c["YEW_PTY_FILTER"] for c in calls], ["ruled_ascii"])
+
     def test_unlisted_failure_stays_red(self):
         with patch.object(harness.subprocess, "run", return_value=type("Result", (), {"returncode": 1})()):
             self.assertEqual(harness.run(self.tree, "port", "demo", "plain", set(), self.listing), 1)
