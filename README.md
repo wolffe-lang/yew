@@ -183,12 +183,14 @@ page if necessary. Up before entering the table still walks history.
 Down at the bottom still returns focus to the command line, keeping the
 last candidate.
 
-Tab completes short and `ed.` command names, convenience aliases, and the
-`macro` and `prof` action names. `buf.open` completes file paths;
-`group.from_dir` and `gnew` complete directories; `gadd` completes existing
-group labels. Named marks, macro registers and replayable library macros
-also have their own completion domains. Git commands that take a path
-complete workspace-relative paths, not paths outside the workspace.
+Tab completes short and `ed.` command names and the `macro` and `prof`
+action names. Convenience aliases such as `source` and `cursor-above` are
+offered once you type their start, so menus for other names are unchanged.
+`buf.open` completes file paths; `group.from_dir` and `gnew` complete
+directories; `gadd` completes existing group labels. Named marks, macro
+registers and replayable library macros also have their own completion
+domains. Git commands that take a path complete workspace-relative paths,
+not paths outside the workspace.
 `:set NAME VALUE` completes that setting's boolean or enum values rather
 than values belonging to other settings. Theme names come from the selected
 runtime and your themes directory. `shadow.providers` completes `index`,
