@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Every terminal golden the workflow names, each run alone, without stopping.
+
+Usage: python3 -I tools/commandline-goldens YEW [--demo DEMO] [--keep DIR]
+                                                [--case NAME]... [--list]
+
+The case list comes from .github/workflows/ci.yml: every step that runs
+`tools/goldens ... --suite pty`, the names its non-comment lines hold plus
+those of any tools/goldens-*-cases.txt it reads, kept to the names in the
+pinned oracle's registry. A step whose `if:` names another runner OS is
+left out, as the workflow leaves it out on this host. Cases run in the
+workflow's order, each through `tools/goldens --case NAME` exactly as the
+workflow runs it, but a red case does not stop the rest. From the first step
+that copies the oracle's fakelsp beside the editor, it is placed there too.
+
+A case only steps marked `continue-on-error: true` name is RECORDED, never
+gated; a case a gating step also names is gated, so on macOS the
+outside-signal restore cases the workflow only records there are gated here.
+Output: `PASS NAME` or `FAIL NAME` for each gated case,
+`RECORDED NAME ok|red` for the others, then one `GOLDENS ...` summary with
+the sha256 of the ordered case list. YEW_PTY_DIFF=full keeps both frames of
+a mismatch in DIR/NAME.log. Exit 0 when every gated case passed, 1 when one
+did not, 2 when the oracle is not prepared and built (run tools/oracle).
+"""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+ORACLE = ROOT / "target/oracle/sagitta"
+WORKFLOW = ROOT / ".github/workflows/ci.yml"
+HOST_OS = {"Darwin": "macOS", "Linux": "Linux", "Windows": "Windows"}.get(platform.system(), platform.system())
+
+
+def steps(text):
+    """(body without comment lines, raw body) for each `- name:` step."""
+    out = []
+    for chunk in re.split(r"\n(?=\s*- name: )", text):
+        lines = [line for line in chunk.split("\n") if not line.lstrip().startswith("#")]
+        out.append(("\n".join(lines), chunk))
+    return out
+
+
+def plan(registry_names):
+    """Ordered [(name, gated, fakelsp_from_here)] for this host."""
+    order, gated, lsp_index = [], {}, None
+    for body, _ in steps(WORKFLOW.read_text()):
+        if "tools/goldens" not in body or "--suite pty" not in body:
+            continue
+        cond = " ".join(re.findall(r"^\s*if:(.*)$", body, re.M))
+        wanted = re.findall(r"runner\.os == '([A-Za-z]+)'", cond)
+        if wanted and HOST_OS not in wanted:
+            continue
+        tokens = re.findall(r"[a-z0-9_]+", body)
+        for listing in re.findall(r"tools/goldens-[a-z0-9-]+-cases\.txt", body):
+            tokens += re.findall(r"[a-z0-9_]+", (ROOT / listing).read_text())
+        names = [t for t in dict.fromkeys(tokens) if t in registry_names]
+        coe = re.search(r"^\s*continue-on-error:\s*true\s*$", body, re.M) is not None
+        if lsp_index is None and re.search(r"cp \S*tests/helpers/fakelsp", body):
+            lsp_index = len(order)
+        for name in names:
+            if name not in gated:
+                order.append(name)
+                gated[name] = False
+            gated[name] = gated[name] or not coe
+    return [(name, gated[name], i == lsp_index) for i, name in enumerate(order)]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("yew")
+    ap.add_argument("--demo")
+    ap.add_argument("--keep", default=str(ROOT / "target/commandline-goldens"))
+    ap.add_argument("--case", action="append", default=[])
+    ap.add_argument("--list", action="store_true")
+    args = ap.parse_args()
+    registry = ORACLE / "tests/pty/registry.c"
+    build = ORACLE / "build"
+    needed = [build / "yew", build / "pty_runner", build / "demo_paint", build / "help_fixture",
+              build / "tests/helpers/fakelsp"]
+    missing = [str(p) for p in [registry] + ([] if args.list else needed) if not p.exists()]
+    if missing:
+        print("goldens setup: missing " + ", ".join(missing) + " (run tools/oracle)")
+        return 2
+    names = set(re.findall(r"^\s*C\(([a-z0-9_]+),", registry.read_text(), re.M))
+    cases = plan(names)
+    if args.case:
+        unknown = [c for c in args.case if c not in {n for n, _, _ in cases}]
+        if unknown:
+            print("goldens setup: not named by the workflow: " + ", ".join(unknown))
+            return 2
+    listing = "".join(f"{n}\t{'gated' if g else 'recorded'}\n" for n, g, _ in cases)
+    digest = hashlib.sha256(listing.encode()).hexdigest()
+    if args.list:
+        sys.stdout.write(listing)
+        print(f"GOLDENS-LIST cases={len(cases)} sha256={digest}")
+        return 0
+    yew = Path(args.yew).resolve()
+    keep = Path(args.keep)
+    keep.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, YEW_PTY_DIFF="full")
+    log = ROOT / "target/oracle/goldens/pty.log"
+    counts = dict(pass_=0, fail=0, rec_ok=0, rec_red=0)
+    for name, gate, lsp in cases:
+        if lsp:
+            helper = yew.parent / "tests/helpers/fakelsp"
+            helper.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(build / "tests/helpers/fakelsp", helper)
+        if args.case and name not in args.case:
+            continue
+        if log.exists():
+            log.unlink()
+        cmd = [str(ROOT / "tools/goldens"), "--yew", str(yew)]
+        if args.demo:
+            cmd += ["--demo", str(Path(args.demo).resolve())]
+        cmd += ["--suite", "pty", "--case", name]
+        run = subprocess.run(cmd, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+        report = log.read_text(errors="replace") if log.exists() else ""
+        (keep / f"{name}.log").write_text(run.stdout + "\n--- pty.log\n" + report)
+        ok = f"pty: {name}: ok" in report.splitlines()
+        first = next((line for line in report.splitlines() if line.startswith("pty: ") and not line.endswith(": ok")), "")
+        if gate:
+            print(f"PASS {name}" if ok else f"FAIL {name} {first}".rstrip(), flush=True)
+            counts["pass_" if ok else "fail"] += 1
+        else:
+            print(f"RECORDED {name} {'ok' if ok else 'red'}", flush=True)
+            counts["rec_ok" if ok else "rec_red"] += 1
+    ran = sum(counts.values())
+    print(f"GOLDENS cases={ran} pass={counts['pass_']} fail={counts['fail']} "
+          f"recorded-ok={counts['rec_ok']} recorded-red={counts['rec_red']} host={HOST_OS} list-sha256={digest}")
+    return 1 if counts["fail"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
