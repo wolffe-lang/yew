@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """ci/legs.py — the hosts each job of .github/workflows/ci.yml runs for an
-event (tl30, the macOS cap; tl28's plan job, cut to yew's two jobs).
+event (#21, the macOS cap; the tiered plan job, cut to yew's two jobs).
 
     ci/legs.py [--event E] [--github-output FILE] [--json]
 
@@ -19,16 +19,16 @@ THE LEGS. A leg is one entry of a job's matrix: one host.
                 wolf-lang#614, and `oracle` runs C yew alone).
   the merge's   a pull request and a push to trunk (any other event): the
                 same but the macOS `port`. The org has five macOS slots for
-                every repository, busy 55% of the time after the Team plan
-                (tl29). In yew's runs with a macOS job the macOS `oracle`
+                every repository, busy 55% of the time after the Team plan.
+                In yew's runs with a macOS job the macOS `oracle`
                 caught a red no linux leg did (the terminal not restored
-                after a fault on macOS: wolf-lang#794, yw01 and yw03) and
+                after a fault on macOS: wolf-lang#794, #6 and #16) and
                 stays; the macOS `port` (both tiers, `wolf test` checked and
                 native, the fuzzers) caught nothing a linux leg did not and
                 held a slot for 12 to 15 minutes on every push, so it runs
                 every night (ci/tl30.md). The `oracle` job builds the port on
                 macOS too (release tier), so a pull request still proves it
-                builds there. Since yw14 the macOS unit lanes are the
+                builds there. Since #110 the macOS unit lanes are the
                 `macos-unit` job's eight shards, which run wherever this
                 plan gives `port` its macOS leg.
   macos-fuzz    a push to trunk, the nightly and a dispatch: the four

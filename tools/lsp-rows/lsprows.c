@@ -1,5 +1,5 @@
 /*
- * yw11a: the LSP client's oracle rows. PTY sessions in which C yew (at
+ * #111: the LSP client's oracle rows. PTY sessions in which C yew (at
  * sagitta.pin) and the port each open the same `.lu` files against the
  * same language server, written over sagitta's own PTY harness at
  * 9ace98c2 (tests/pty/harness.c and the helpers of tests/pty/registry.c,
@@ -27,7 +27,7 @@
  *                      discovery (two git calls) held by tools/lsp-rows/
  *                      lategit/git: answered before the badge in run 2 and
  *                      only once the list is open in run 1, as a fast host
- *                      and a slow one order them (yw11c)
+ *                      and a slow one order them (#123)
  *
  * The error paths: tools/lsp-rows/fakeserver.py ($YEW_LSPROW_PYTHON,
  * $YEW_LSPROW_FAKE), configured as the `wolf` server by --config:
@@ -47,7 +47,7 @@
  *   lspf_deaf_quit     shutdown and exit never answered: quitting is
  *                      bounded (client.c:1366-1410: 500 ms, then KILL)
  *
- * yw11b's rows, over `wolf lsp`:
+ * #112's rows, over `wolf lsp`:
  *
  *   lspw_goto_def      ed.lsp.goto_def from a call to its definition
  *   lspw_goto_def_file the definition in the package's other file, opened
@@ -70,14 +70,14 @@
  *   lspf_rename_files  a rename over the open file and one not open: the
  *                      summary, then applied to both buffers
  *
- * and C's own rename sessions (tests/pty/registry.c's s47 cases), whose
- * goldens also hold the document's syntax colouring (yw10's):
+ * and C's own rename sessions (tests/pty/registry.c's sagitta 47 cases), whose
+ * goldens also hold the document's syntax colouring (the highlighting port's):
  *
  *   lspg_rename_summary      the summary panel over a dirty file
  *   lspg_rename_apply        Enter: applied, the sentence
  *   lspg_rename_unknown_key  another key closes the confirmation
  *
- * yw15's rows: wolf lsp with no setup at all (no --config: the harness's
+ * #114's rows: wolf lsp with no setup at all (no --config: the harness's
  * own XDG_CONFIG_HOME holds no init.fl), through the default keys, and
  * the keys help:
  *
@@ -268,7 +268,7 @@ static bool lsprow_package(PtyCtx *c, const char *main_lu)
 }
 
 /* Every row's config turns the shadow (ghost text, runtime/init.fl:37)
- * off: its LSP provider is yw11b's, and C's repaints for it once the
+ * off: its LSP provider is #112's, and C's repaints for it once the
  * server is ready (ed.c:2690-2691). */
 static const char lsprow_shadow_off[] = "set({\"shadow.enable\": false})\n";
 
@@ -388,7 +388,7 @@ static bool lsprow_footer_is_cmdline(const PtyCtx *c, const void *arg)
  * the command line in it too (draw.c:1071-1072). C yew redraws the footer
  * by itself whenever a job starts or ends (loop.c:615-621), its repository
  * discovery's git calls among them, which a slow runner's git can finish
- * after the picker opened (yw11c). So the step waits for the count, presses
+ * after the picker opened (#123). So the step waits for the count, presses
  * HOME (on row 0, where the picker opens, it moves nothing and repaints the
  * whole screen in both editors: picker.c:790-793, picker.lu:1081-1085) and
  * waits for the footer's command line. Any later repaint draws the same
@@ -407,7 +407,7 @@ static void lsprow_wait_list(PtyCtx *c, const char *count, const char *failure)
 static bool lsprow_is_port(void);
 static void lsprow_wait_ready(PtyCtx *c, const char *id);
 
-/* yw11c: the late-git row's PATH, tools/lsp-rows/lategit first
+/* #123: the late-git row's PATH, tools/lsp-rows/lategit first
  * ($YEW_LSPROW_LATEGIT), so its git holds each call until the case opens
  * the gate. */
 static bool lsprow_lategit_path(PtyCtx *c)
@@ -464,7 +464,7 @@ static bool lsprow_git_gate(PtyCtx *c)
 }
 
 /* Open the gate; in C, wait until the discovery has answered. The port
- * has no git module yet (src/mod/git/ is yw13's): nothing of it calls the
+ * has no git module yet (src/mod/git/ is #120's): nothing of it calls the
  * shim. */
 static void lsprow_git_release(PtyCtx *c)
 {
@@ -718,7 +718,7 @@ static void case_lspf_deaf_quit(PtyCtx *c)
     force_quit(c);
 }
 
-/* ---- yw11b: the features ------------------------------------------- */
+/* ---- #112: the features ------------------------------------------- */
 
 /* The server's badge without its ellipsis: initialize answered. The badge
  * can lag a completed handshake until another event repaints it
@@ -1199,10 +1199,10 @@ static void case_lspf_rename_files(PtyCtx *c)
     force_quit(c);
 }
 
-/* C's own s47 rename sessions (registry.c:9820-10042: fakelsp beside the
+/* C's own sagitta 47 rename sessions (registry.c:9820-10042: fakelsp beside the
  * editor binary, `alpha.c` made dirty first), kept as screens instead of
  * held to a golden: the goldens also hold the document's syntax colouring
- * (the typed `!` is C's operator colour), which is yw10's, and these rows
+ * (the typed `!` is C's operator colour), which is the highlighting port's, and these rows
  * compare everything else. After KEYS the row waits for WAIT to show or
  * for GONE to leave (the panel's key hint: C's own unknown-key check,
  * registry.c:10014-10016). */
@@ -1241,7 +1241,7 @@ static void case_lspg_rename_unknown_key(PtyCtx *c)
     lsprow_s47(c, "left", NULL, "enter apply", "1-left");
 }
 
-/* yw15: a lone file, no wolf.pkg and no .git in the workspace (the
+/* #114: a lone file, no wolf.pkg and no .git in the workspace (the
  * harness's GIT_CEILING_DIRECTORIES stops git at the state directory, and
  * the client's root walk stops at the workspace root, client.c:391-433). */
 static bool lsprow_bare(PtyCtx *c)

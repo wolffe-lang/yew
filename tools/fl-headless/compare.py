@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""Same-run C/port Fletch timings and their gates (s33 §5; yw07b's harness,
-yw08's regression gate).
+"""Same-run C/port Fletch timings and their gates (sagitta 33 §5; #70's harness,
+#88's regression gate).
 
 Smoke: one warmup process, then 11 measured processes, one sample/program each.
 Headless: pinned perf_fletch.c's one warmup plus 11 in-process samples.
 
 Three verdicts per row, as pinned perf_fletch.c gives them (:1-30, :862-955,
-:1215-1262) with the track's 2x bar (ruling #89 R3) in front:
+:1215-1262) with the track's 2x bar in front:
   ratio       port/C median above 2.0 is a MISS (gc_pause is recorded only);
   budget      the hard rows' absolute budgets (startup 2 ms, motion_dispatch
               1 us/op); perf_policy.h's advisory policy: a zero or a value
               over 100x the budget fails everywhere, an ordinary overrun only
               when gating;
   regression  against the port's own baseline (tools/perf-fletch-baseline.txt,
-              C's fletch_dev.txt format, measured on kasumi): BOTH median >
+              C's fletch_dev.txt format, measured on the Linux build host): BOTH median >
               base x 1.15 AND min > base x 1.10, in C's integer arithmetic.
               This is what holds a row already named MISS against C to the
               number it was named at.
@@ -28,7 +28,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 SMOKE = ('fib24', 'map10k', 'motion100k')
 HEADLESS = ('startup', 'parse_only', 'motion_dispatch', 'fib27', 'map_heavy', 'gc_pause',
             'strbuild_join', 'strbuild_concat', 'join5k', 'list_sort')
-# yw09 (R-yw09-3 A): perf_fletch.c's six editor rows (:1076-1131) through
+# #91: perf_fletch.c's six editor rows (:1076-1131) through
 # tools/fl-editor-perf beside the same oracle; insert_100k is C's report-only
 # row, one sample, recorded.
 EDITOR = ('config_load', 'config_reload_500', 'macrolib_scan_200', 'motion_editor', 'query_cur_pos',
