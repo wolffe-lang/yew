@@ -21,23 +21,23 @@ PORT'S replica, not sagitta's driver, and says so in every line it prints.
                              [--iters 500] [--lanes eintr,enospc,determinism,sigkill]
                              [--live]
 
-`--state-per-run` (yw04) gives each determinism run its own
+`--state-per-run` (#19) gives each determinism run its own
 `XDG_STATE_HOME`: C's live editor keeps its `:` history per WORKSPACE
-(`cmdline.c:410-422`, `history.scope` defaults to "workspace", s25 §8), and
+(`cmdline.c:410-422`, `history.scope` defaults to "workspace", sagitta 25 §8), and
 each kill9 case is its own workspace (`yew-live-torture.c:133-146`), so C's
 two runs start from an empty history; the port's history is global until
-the workspace state is ported (yw06), so with one shared state home its
+the workspace state is ported (#52), so with one shared state home its
 second run finds `ed.quit_force` already last and appends nothing
 (`cmdhist.c:75-80`). Run with the flag, the lane compares like with like.
 
-`--live` (yw04) is kill9's `YEW_TORTURE_LANE=live-editor`: the child is
+`--live` (#19) is kill9's `YEW_TORTURE_LANE=live-editor`: the child is
 sagitta's `yew-live-torture` driving an editor binary (`YEW_TORTURE_YEW`
 in the environment), which reports a failed save in-session and then
 quits on the feeder's `:ed.quit_force`, so the ENOSPC lane expects exit 0
 where the API child exits 3 (`kill9.c:951`); every other lane is the same.
 
 Exit 0 when every requested lane holds. Signals go only to the children
-it starts; run it inside a container (sprints/RULES.md §5).
+it starts; run it inside a container.
 """
 import argparse
 import os

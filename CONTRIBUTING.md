@@ -20,7 +20,7 @@ suites unchanged.
 
 sagitta's `.docs/plan/00-decisions.md` binds the port as it binds C yew. Read
 it, then `01-architecture.md` and `02-fletch.md` beside it, and the sagitta
-sprint file for the part you port. Then read this repository's `docs/MAP.md`:
+design documents for the part you port. Then read this repository's `docs/MAP.md`:
 the idiom every unit is written in (binding), where each sagitta directory
 goes, and every gap in wolf the port has met.
 

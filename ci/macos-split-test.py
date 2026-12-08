@@ -5,13 +5,13 @@ The old run's seeds, campaign switches, native selections, byte counts and
 advisory/hard-gate distinction are unchanged. Negative controls below reject
 missing work, smaller campaigns, larger fan-out and a stale artifact handoff.
 
-yw13 split the linux oracle leg too: its perf_cmdcomp harness build and the
+#120 split the linux oracle leg too: its perf_cmdcomp harness build and the
 2x gate that runs it are the oracle-cmdcomp job's, which runs where the
 linux oracle leg runs; macOS still builds the harness in oracle for
 macos-perf. The controls also refuse the harness built on linux in both
 jobs and the gate dropped from the new job.
 
-yw13s: the git layer and F mode made the editor's builds heavier, and run
+#120: the git layer and F mode made the editor's builds heavier, and run
 42921677875 (yew#120 at 157841a) cut against-c-1 at its 120-minute cap on
 both hosts: linux fuzz_cmdparse 61.3 minutes, then fuzz_panes cut at 57.8;
 macOS fuzz_cmdparse 55.1, fuzz_state 16.5, fuzz_mouse 3.7, then fuzz_panes
@@ -22,7 +22,7 @@ cut at 43.7. fuzz_panes is now a family of its own on both hosts
 least 30 % over the slowest time measured for what it holds (a cut time is
 a lower bound, so the cap clears it by more).
 
-yw13s, again: runs 42996095311 and 42996771451 cut linux against-c-2 at
+#120, again: runs 42996095311 and 42996771451 cut linux against-c-2 at
 its 120 (fuzz_tabs 66.7, then fuzz_groups cut at 52.3) and ran macOS
 against-c-2 in 119 (fuzz_tabs 55.1, fuzz_groups 56.8). fuzz_groups is a
 family of its own on both hosts (against-c-5 on linux, against-c-4 on
@@ -118,12 +118,12 @@ def validate(text):
         assert "      fail-fast: false\n" in block
         assert len(re.findall(r"^        family:", block, re.M)) == 1
         assert "include:" not in block and "exclude:" not in block
-    # yw13s: 310. The linux leg took 231 minutes in the nightly 42862922049
+    # #120: 310. The linux leg took 231 minutes in the nightly 42862922049
     # (270 left 17 %); macOS 198. Since the syntax engine the legs took 244.1
     # (45075029709) and 255.6 (45129915974): 318 and 333, under GitHub's
     # 360-minute ceiling for a hosted job.
     assert "    timeout-minutes: ${{ matrix.os == 'macos-latest' && 333 || 318 }}\n" in oracle
-    # yw11b: the port job's Linux legs are its `tools/build --all` and a
+    # #112: the port job's Linux legs are its `tools/build --all` and a
     # minute of checks. At 8967813 (run 42362461870) the ubuntu leg was cut
     # at its 60-minute cap mid-build on the first attempt and took 49
     # minutes on the second; 92e49f5's took 55, trunk's 7009fb2 37
@@ -131,11 +131,11 @@ def validate(text):
     # again; macOS keeps its 240.
     port = job(text, "port")
     cap = re.search(r"^    timeout-minutes: \$\{\{ matrix\.os == 'macos-latest' && (\d+) \|\| (\d+) \}\}$", port, re.M)
-    # yw13s: macOS 250 (its leg took 189 in the nightly 42862922049). Since
+    # #120: macOS 250 (its leg took 189 in the nightly 42862922049). Since
     # the syntax engine it took 219.8 (the nightly 45048816590): 286.
     assert cap is not None and int(cap.group(1)) == 286
     assert int(cap.group(2)) >= 90
-    # yw13s: fuzz_panes alone in its family on both hosts, fuzz_cmdparse
+    # #120: fuzz_panes alone in its family on both hosts, fuzz_cmdparse
     # without it, every cap at least 30 % over the measured time.
     linux_fuzz = job(text, "fuzz")
     assert "        family: [port, port-2, against-c-1, against-c-2, against-c-3, against-c-4, against-c-5]\n" in linux_fuzz
@@ -188,7 +188,7 @@ def validate(text):
     assert "          name: macos-cmdcomp\n" in mcc and "if-no-files-found: error" in mcc
     assert "PERF_PREBUILT" not in mcc, "the measurement stays in macos-perf"
     # yew#145: startup_multiple_files snapshots 50 ms after the last output; the
-    # yw06 cases step waits four times as long, as tools/goldens-selftest does. This
+    # #52 cases step waits four times as long, as tools/goldens-selftest does. This
     # guards the setting only; it cannot show the flake gone on a slow runner.
     yw06 = [b for n, b in steps(oracle) if n.startswith("goldens, campaign 05's workspace, finder and mouse")]
     assert len(yw06) == 1 and "        env:\n          YEW_PTY_QUIET_SCALE: 4\n" in yw06[0], "the yw06 cases step's quiet scale"
@@ -260,7 +260,7 @@ def main():
             refused += 1
             continue
         raise AssertionError("control accepted regression: " + new[:80])
-    # yw13s's controls: fuzz_panes back beside fuzz_cmdparse on linux, and
+    # #120's controls: fuzz_panes back beside fuzz_cmdparse on linux, and
     # the harness build's step cap back at 60.
     for old, new in (
         ("family: [port, port-2, against-c-1, against-c-2, against-c-3, against-c-4, against-c-5]", "family: [port, port-2, against-c-1, against-c-2, against-c-3, against-c-4]"),

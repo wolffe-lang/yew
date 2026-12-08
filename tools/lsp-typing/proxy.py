@@ -1,5 +1,5 @@
 # The `wolf lsp` proxy of tools/lsp-typing-row: see the row's header.
-# yw25 measurement shim: `wolf lsp` proxy. Logs every client->server and
+# #137 measurement shim: `wolf lsp` proxy. Logs every client->server and
 # server->client frame (method, bytes, time) to $YW25_LSPLOG (JSONL) and the
 # real server's CPU time at exit. Anything but `wolf lsp` execs the real wolf.
 import os, sys, json, time, threading, subprocess

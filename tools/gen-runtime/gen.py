@@ -20,7 +20,7 @@ FILES = ["init.fl", "themes/quiver-dark.fl", "themes/quiver-light.fl", "themes/q
 
 
 def completions(root):
-    """The completion specs (yw04, Sprint 57.24): every `*.fl` of
+    """The completion specs (#19, sagitta 57.24): every `*.fl` of
     runtime/completions/, in name order."""
     d = f"{root}/runtime/completions"
     return sorted("completions/" + n for n in os.listdir(d)
