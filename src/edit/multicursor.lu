@@ -326,3 +326,188 @@ pub fn mc_require_single_lsp_edit(cs: text.CursorSet) {
         bug("LSP edits require one primary cursor")
     }
 }
+
+// ---- motions over several carets (yew's own, issue 211) --------------------
+//
+// C moves the primary alone for every motion (`ed.c:1678-1697` fans out
+// buffer changes only). Here a motion over several carets moves every caret
+// by that same motion, each from its own position: the same handler run once
+// for the primary, exactly as one caret moves (so the view follows it), then
+// once for each other caret, named by `cs.active` as `mc_run` names the
+// caret an edit acts on. A vertical motion leaves a caret on the first line
+// (going up) or the last line (going down) where it is. The page keys move
+// the view and the primary as one caret, then every other caret the same
+// number of lines. Then the set is normalized: carets on one position become
+// one, and the primary survives. Searches, marks, jumps, goto, mouse,
+// view scrolls and `ed.cursor.move` are not here and still move the primary.
+
+/// Not a several-caret motion.
+pub const MC_MOVE_NONE: int = 0
+
+/// A motion each caret makes from its own position.
+pub const MC_MOVE_ANY: int = 1
+
+/// A vertical motion up: a caret on the first line stays.
+pub const MC_MOVE_UP: int = 2
+
+/// A vertical motion down: a caret on the last line stays.
+pub const MC_MOVE_DOWN: int = 3
+
+/// A page key: the primary as one caret, the others by its line delta.
+pub const MC_MOVE_PAGE: int = 4
+
+/// The class of command `name` for window `w` (`cx`'s mode and unit).
+pub fn mc_motion_class(ed: Ed, cx: CmdCtx, w: int, name: str) -> int {
+    if name == "ed.view.page_up" || name == "ed.view.page_down" {
+        return MC_MOVE_PAGE
+    }
+    if name == "ed.move.line.up" ||
+        name == "ed.move.unit.up" ||
+        name == "ed.move.line.half_page_up" ||
+        name == "ed.sel.extend.up" {
+        return MC_MOVE_UP
+    }
+    if name == "ed.move.line.down" ||
+        name == "ed.move.unit.down" ||
+        name == "ed.move.line.half_page_down" ||
+        name == "ed.sel.extend.down" {
+        return MC_MOVE_DOWN
+    }
+    // The unit motions are vertical in the line unit (L, and H over L).
+    let up = name == "ed.move.unit.prev" || name == "ed.move.unit.prev_alt" || name == "ed.move.unit.up_alt"
+    let down = name == "ed.move.unit.next" || name == "ed.move.unit.next_alt" || name == "ed.move.unit.down_alt"
+    if up || down {
+        let mode = unit_motion_invocation_mode(ed, cx, w)
+        let kind = if mode == MODE_H then ed.wins[w].h.unit else unit_of_mode(mode)
+        if kind == UNIT_LINE {
+            return if up then MC_MOVE_UP else MC_MOVE_DOWN
+        }
+        return MC_MOVE_ANY
+    }
+    if name.starts_with("ed.move.unit.") ||
+        name.starts_with("ed.move.line.") ||
+        name.starts_with("ed.move.char.") ||
+        name.starts_with("ed.move.word.") ||
+        name.starts_with("ed.move.buf.") ||
+        name.starts_with("ed.move.block.") ||
+        name.starts_with("ed.sel.extend.") {
+        return MC_MOVE_ANY
+    }
+    MC_MOVE_NONE
+}
+
+// The caret at `i` cannot go further `class`'s way: the first or last line,
+// or in wrap mode the first or last display row.
+fn mc_at_edge(ed: Ed, w: int, i: int, class: int) -> bool {
+    if class != MC_MOVE_UP && class != MC_MOVE_DOWN {
+        return false
+    }
+    let b = ed.wins[w].buf
+    let pos = ed.wins[w].cs.curs[i].pos
+    let line = text.textbuf_line_of(ed.bufs[b].ec.tb, pos as text.ByteOff) as int
+    let last = text.textbuf_line_count(ed.bufs[b].ec.tb) - 1
+    if !ed.wins[w].vp.wrap {
+        return if class == MC_MOVE_UP then line == 0 else line == last
+    }
+    let cols = ed.wins[w].vp.cols
+    let (sub, _) = wrap_subrow_raw(ed.bufs[b].ec.tb, line, pos, cols)
+    if class == MC_MOVE_UP {
+        return line == 0 && sub == 0
+    }
+    line == last && sub + 1 >= wrap_count_raw(ed.bufs[b].ec.tb, line, cols)
+}
+
+// The index of the caret with identity `stamp`, -1 when it is gone.
+fn mc_index_of(cs: text.CursorSet, stamp: int) -> int {
+    for i in 0..cs.stamps.len {
+        if cs.stamps[i] == stamp {
+            return i
+        }
+    }
+    -1
+}
+
+// Command `id` run `repeats` times for the caret at `i` (the primary when
+// `cs.active` is unset), stopping at an edge or the first failure.
+fn mc_move_caret(mut ed: Ed, w: int, id: int, cx: CmdCtx, class: int, i: int, repeats: int) -> int {
+    var one = copy cx
+    one.cursor_index = i
+    var status = CMD_OK
+    var r = 0
+    while r < repeats && status == CMD_OK {
+        if mc_at_edge(ed, w, i, class) {
+            break
+        }
+        status = run_entry(mut ed, id, one)
+        state_wire_prune(mut ed)
+        r += 1
+    }
+    status
+}
+
+/// Motion `id` over the carets of window `w` (more than one; no caret
+/// named): every caret moved by the same motion, the primary first.
+pub fn mc_move(mut ed: Ed, w: int, id: int, mut cx: CmdCtx, class: int) -> int {
+    cx.invoked_id = id
+    let prep = cmd_prepare_ed(mut ed, id, cx)
+    if prep != CMD_OK {
+        return prep
+    }
+    let flags = ed.reg.entries[id - 1].flags
+    let repeats = if flags & CMD_REPEATABLE != 0 then cx.count else 1
+    let b = ed.wins[w].buf
+    let stamps = copy ed.wins[w].cs.stamps
+    let primary_stamp = ed.wins[w].cs.stamps[ed.wins[w].cs.primary]
+    let (lo0, hi0) = cursor_set_bounds(ed.wins[w].cs)
+    let line0 = text.textbuf_line_of(
+        ed.bufs[b].ec.tb,
+        ed.wins[w].cs.curs[ed.wins[w].cs.primary].pos as text.ByteOff,
+    ) as int
+    ed.wins[w].cs.active = text.MC_ACTIVE_NONE
+    var status = mc_move_caret(mut ed, w, id, cx, class, ed.wins[w].cs.primary, repeats)
+    if class == MC_MOVE_PAGE {
+        let p = mc_index_of(ed.wins[w].cs, primary_stamp)
+        if p >= 0 {
+            let line1 = text.textbuf_line_of(
+                ed.bufs[b].ec.tb,
+                ed.wins[w].cs.curs[p].pos as text.ByteOff,
+            ) as int
+            let delta = line1 - line0
+            let steps = if delta < 0 then -delta else delta
+            let t = tabw(ed, b)
+            for s in stamps {
+                let i = mc_index_of(ed.wins[w].cs, s)
+                if i >= 0 && s != primary_stamp {
+                    for _ in 0..steps {
+                        if delta > 0 {
+                            text.cursor_down(ed.bufs[b].ec.tb, mut ed.wins[w].cs.curs[i], t)
+                        } else {
+                            text.cursor_up(ed.bufs[b].ec.tb, mut ed.wins[w].cs.curs[i], t)
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        // The window's display-column goal is the primary's: hidden from
+        // each other caret, which aims at its own display column.
+        let wrap_goal = ed.wins[w].wrap_goal
+        let wrap_goal_valid = ed.wins[w].wrap_goal_valid
+        for s in stamps {
+            let i = mc_index_of(ed.wins[w].cs, s)
+            if i >= 0 && s != primary_stamp && status == CMD_OK {
+                ed.wins[w].wrap_goal_valid = false
+                ed.wins[w].cs.active = i
+                status = mc_move_caret(mut ed, w, id, cx, class, i, repeats)
+                ed.wins[w].cs.active = text.MC_ACTIVE_NONE
+                ed.wins[w].wrap_goal = wrap_goal
+                ed.wins[w].wrap_goal_valid = wrap_goal_valid
+            }
+        }
+    }
+    ed.wins[w].cs.active = text.MC_ACTIVE_NONE
+    text.cset_normalize(ed.bufs[b].ec.tb, mut ed.wins[w].cs)
+    let (lo1, hi1) = cursor_set_bounds(ed.wins[w].cs)
+    damage_offsets(mut ed, if lo0 < lo1 then lo0 else lo1, if hi0 > hi1 then hi0 else hi1)
+    status
+}
