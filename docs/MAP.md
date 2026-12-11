@@ -1298,9 +1298,11 @@ mode differ, in `tools/goldens-exit-divergences.txt`.
 
 - **Collapsed cursor additions** (`src/edit/cursor_add.lu`, `mouse.lu`,
   `pane_cmds.lu`): Ctrl+Alt+Up/Down and Alt-only left clicks add or promote
-  collapsed carets in L/W/B/I. A vertical target becomes primary, so repeats
-  grow through consecutive logical lines; reversing onto an existing target
-  promotes it without another identity. Display-column goals survive short
+  collapsed carets in L/W/B/I. A vertical addition lands beyond the outermost
+  caret (above the topmost, below the bottommost) at the primary's goal and
+  becomes primary, so repeats grow through consecutive logical lines (issue
+  211; it used to land beside the primary, and reversing onto an existing
+  caret promoted it). Display-column goals survive short
   lines; new additions at the 10,000 cap refuse atomically, while promotion
   remains allowed. Alt-double-click retains whitespace-word selection: its
   second press rolls back only the first speculative addition and its record
@@ -1530,6 +1532,37 @@ mode differ, in `tools/goldens-exit-divergences.txt`.
   pinned edit of the copied harness's `ptc_allow_restore`
   (`tests/oracle-harness/exit-keys.json`, inert unless
   `YEW_PTY_EXIT_KEYS` is set), and the case must still exit cleanly.
+- **Several carets move together; the first Escape keeps the primary**
+  (`src/edit/multicursor.lu`'s `mc_move`, `invoke.lu`, `motion.lu`'s
+  `line_goal`, `edit_cmds.lu`'s `move_vertical`, `mode.lu`, issue 211).
+  sagitta fans out buffer changes only (`ed.c:1678-1697`), so every motion
+  moves the primary alone, and its Esc law touches the carets only in H.
+  Here a motion over several carets (the `ed.move.*` families, the page
+  keys, `ed.sel.extend.*`) runs its handler for the primary first, exactly
+  as one caret, then for each other caret named by `cs.active`, then
+  normalizes the set; the recorder sees one event. A vertical motion leaves a
+  caret on the first or last line (display row, with wrap) where it is, where
+  one caret in L goes to the start or end of the text as in C. `line_goal`
+  reads the caret being moved. The page keys move every other caret by the
+  primary's line delta. With wrap on, the window's one display-column goal
+  stays the primary's and the others aim at their current display column
+  (no per-caret wrap goal: no `Cursor` field is added). After the command
+  line and a prompt, Escape over several carets keeps the primary (anchor,
+  goal and selection stack included) and stops: no mode change, no job
+  output put away. A recorded `esc` and a Fletch `)` are that Escape. Rows:
+  `src/edit_caret_group_test.lu`, the `carets-*` rows of `tools/editing-row`
+  (legacy and kitty Escape), and moved rows in `src/edit_cursor_add_test.lu`,
+  `src/edit_cursor_command_primary_test.lu` and `src/edit_hmode_test.lu`
+  (case 2: C's `test_hmode.c:131-165` leaves H on the first Escape). The
+  LSP rows `lspw_multicursor` and `lspf_mirror_sync` read two carets' screens
+  in Insert and send Escape twice, so the C editor and this port pass
+  through the same screens. Three C goldens move, each with several carets
+  in its frame, and are listed in `tools/goldens-divergences.txt`:
+  `s17_secondary_cursors_draw_at_eol` (Right moves every lifted caret),
+  `s17_multicursor_typing_is_simultaneous` (the Escape keeps Insert and one
+  caret) and `s17_one_undo_reverts_multicursor_typing` (that Escape keeps
+  Insert, so its `u` is typed; `carets-one-undo-after-collapse` keeps the
+  golden's intent with a second Escape).
 - **Ctrl+C, Ctrl+X and Ctrl+V on yew's own register: `ed.sel.copy`,
   `ed.sel.cut`, `ed.sel.paste`** (`src/edit/sel_actions.lu`,
   `cmdtab_yew.lu`, `runtime/init.fl`, `ctxrows.lu`). sagitta binds these keys,
