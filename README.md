@@ -262,10 +262,10 @@ Default editing keys, independently of the command prompt:
   and H keeps its unit-specific vertical Alt motions.
 
 - **L/W/B/Insert, collapsed carets only:** Ctrl+Alt+Up and Ctrl+Alt+Down
-  add a caret on the neighboring logical line, preserving its desired display
-  column. The target becomes primary, so repeats grow a column; short lines
-  clamp without padding. Reversing direction onto an existing caret promotes
-  it without adding a duplicate. At the first/last line there is no addition.
+  add a caret on the logical line above the topmost caret or below the
+  bottommost one, at the primary's desired display column. The new caret
+  becomes primary, so repeats grow a column; short lines clamp without
+  padding. At the first/last line there is no addition.
 - **Alt+left-click in document text:** in L/W/B/Insert, append a caret at the
   clicked grapheme and make it primary. An independent click on an existing
   caret promotes it, never toggles it away. A second Alt press in the same
@@ -279,9 +279,9 @@ Default editing keys, independently of the command prompt:
   implemented by this change.
 
 When Ctrl+Alt arrows are not delivered, `:cursor-above` and `:cursor-below`
-are the equivalent fallback in L/W/B/Insert. Both aliases and keys promote
-the destination, so repeats grow the primary frontier and reversal promotes
-an existing point without duplication. They share the same recordable
+are the equivalent fallback in L/W/B/Insert. Both aliases and keys add
+beyond the outermost caret and make the new caret primary, so repeats grow
+the frontier. They share the same recordable
 operations, preserving that behavior during macro replay. H selections stay
 outside this collapsed-only scope.
 `:cursor-drop` removes the latest secondary caret, preserving the primary;
@@ -300,13 +300,37 @@ speculative addition is removed from the recording too; the word selection
 itself retains its legacy recording behavior. While recording, an Alt-click in another view is
 refused before changing focus; select the view before starting the recording. Without recording,
 the clicked view owns its own cursor set. Ordinary clicks retain noncoincident
-secondary carets and normalize matching points; `:cursor-only` is the explicit
-way to keep one caret. Escape retains its existing mode behavior.
+secondary carets and normalize matching points; `:cursor-only` keeps one
+caret, and so does Escape (below).
 Injected-byte tests establish application behavior;
 physical terminal forwarding is separate. During a physical byte capture,
 a missing chord is recorded as not received; injected bytes do not establish
 whether a desktop intercepted it. Ctrl-click still opens the existing menu;
 definition navigation is a separate change.
+
+**Several carets move together.** While more than one caret is active, every
+motion moves every caret: the arrows, the word and line motions, Home and
+End, `g g` and `G`, PgUp and PgDn, and Shift with an arrow (each caret
+extends its own selection). Each caret moves from its own position as the
+same key would move it alone, and keeps its own remembered column. A caret
+that cannot move stays where it is: on the first line for Up, the last line
+for Down (in L too, where one caret would go to the start or end of the
+text), the start or end of the text for Left and Right. Carets that land on
+one position become one caret, and the primary survives; the view keeps the
+primary visible. PgUp and PgDn move the view and the primary as they move
+one caret, then every other caret the same number of lines, stopping at the
+first or last line. With `wrap` on, the primary keeps its column as before,
+and every other caret aims at its current column on each display row, so it
+does not return to a longer column after passing a shorter row. Searches,
+marks, jumps, goto, mouse clicks and view scrolls still move the primary
+alone. A motion over several carets is recorded once and replays the same
+way.
+
+With several carets, the first Escape keeps only the primary and changes
+nothing else: the mode stays, the primary stays where it is, and in H its
+selection is kept. An Escape with one caret does what Escape always did. A
+recorded Escape, and the `)` that closes a Fletch `H( … )` group, are that
+same Escape, so a replay collapses and leaves the way the recording did.
 
 Shadow suggestions are not implemented at this pin, so Insert Alt+Down
 currently always moves the line. Probe rows verify both routing branches;
