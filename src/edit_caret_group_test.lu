@@ -1,0 +1,1171 @@
+//! member: false
+//! Several carets move as a group, Ctrl+Alt+Up/Down add beyond the
+//! outermost caret, and the first Escape over several carets keeps only the
+//! primary (yew's own, issue 211). Every key goes through the real decoder
+//! and dispatcher; a motion row's expectation for each caret is what the
+//! same key does to that caret alone, then the set's own merge rule.
+
+use edit
+use term
+use text
+
+// ---- fixture -------------------------------------------------------------
+
+fn fixture(seed: str, mode: int) -> edit.Ed {
+    let runtime = fs_read_bytes("runtime/init.fl") else List[byte]()
+    assert(runtime.len != 0, "runtime readable")
+    var ed = edit.ed_new_test(runtime, "")
+    let w = ed.win
+    let b = ed.wins[w].buf
+    let bytes = seed.bytes()
+    ed.bufs[b].ec.tb = text.textbuf_from_bytes(bytes, 0, bytes.len)
+    ed.bufs[b].ec.undo = text.undo_new(ed.bufs[b].ec.tb)
+    ed.grid = term.grid_new(24, 80)
+    ed.grid_ready = true
+    edit.ed_layout(mut ed)
+    reset(mut ed, mode)
+    ed
+}
+
+// The text replaced, undo fresh, the mode entered, one caret at 0.
+fn reseed(mut ed: edit.Ed, seed: str, mode: int) {
+    edit.ed_insert_barrier(mut ed)
+    let w = ed.win
+    let b = ed.wins[w].buf
+    ed.wins[w].cs = text.cset_init(caret(0))
+    let len = text.textbuf_len(ed.bufs[b].ec.tb)
+    if len != 0 { text.textbuf_delete(mut ed.bufs[b].ec.tb, text.span(0, len)) }
+    text.textbuf_insert(mut ed.bufs[b].ec.tb, 0 as text.ByteOff, seed.bytes())
+    ed.bufs[b].ec.undo = text.undo_new(ed.bufs[b].ec.tb)
+    reset(mut ed, mode)
+}
+
+// The mode entered afresh (H over a unit: `mode` is MODE_H + 10 * unit
+// mode, see `h_over`), one caret at 0, the view at the top.
+fn reset(mut ed: edit.Ed, mode: int) {
+    edit.ed_insert_barrier(mut ed)
+    if ed.cmdline.active { edit.cmdline_close(mut ed, false) }
+    let w = ed.win
+    ed.wins[w].cs = text.cset_init(caret(0))
+    assert(edit.mode_enter(mut ed, edit.MODE_L) == edit.CMD_OK, "reset to L")
+    if mode >= 10 {
+        let unit = mode / 10 - 1
+        if unit == edit.MODE_I {
+            assert(edit.mode_enter(mut ed, edit.MODE_I) == edit.CMD_OK, "reset I")
+            assert(edit.mode_enter_highlight(mut ed, edit.MODE_I, false) == edit.CMD_OK, "H over I")
+        } else {
+            assert(edit.mode_enter(mut ed, unit) == edit.CMD_OK, "reset unit")
+            assert(edit.mode_enter(mut ed, edit.MODE_H) == edit.CMD_OK, "H over unit")
+        }
+    } else {
+        assert(edit.mode_enter(mut ed, mode) == edit.CMD_OK, "reset mode")
+    }
+    ed.wins[w].vp.top = 0
+    ed.wins[w].vp.top_sub = 0
+    ed.wins[w].vp.left = 0
+    ed.wins[w].wrap_goal_valid = false
+    edit.vp_invalidate(mut ed.wins[w])
+    edit.ed_msg_clear(mut ed)
+    ed.chord.n = 0
+}
+
+// H over the unit of `unit_mode` (L, W, B or I), as `reset` reads it.
+fn h_over(unit_mode: int) -> int {
+    10 * (unit_mode + 1)
+}
+
+fn caret(pos: int) -> text.Cursor {
+    text.Cursor { pos: pos, goal_col: text.CCOL_HERE, anchor: pos }
+}
+
+fn sel(anchor: int, pos: int) -> text.Cursor {
+    text.Cursor { pos: pos, goal_col: text.CCOL_HERE, anchor: anchor }
+}
+
+// The carets `cs` (any order), the one at `primary` (a position in `cs`)
+// primary; placed directly so no addition gesture is under test here.
+fn place(mut ed: edit.Ed, cs: List[text.Cursor], primary: int) {
+    let w = ed.win
+    var first = -1
+    for i in 0..cs.len { if cs[i].pos == primary { first = i } }
+    assert(first >= 0, "the primary is one of the carets")
+    var set = text.cset_init(copy cs[first])
+    var rest = List[text.Cursor]()
+    for i in 0..cs.len { if i != first { (mut rest).push(copy cs[i]) } }
+    assert(text.cset_add_many(mut set, rest), "the carets fit")
+    assert(set.curs.len == cs.len, "the fixture's carets are distinct")
+    ed.wins[w].cs = set
+}
+
+fn carets(ps: List[int]) -> List[text.Cursor] {
+    var out = List[text.Cursor]()
+    for p in ps { (mut out).push(caret(p)) }
+    out
+}
+
+fn at(ed: edit.Ed, line: int, col: int) -> int {
+    let b = ed.wins[ed.win].buf
+    text.textbuf_line_start(ed.bufs[b].ec.tb, line as text.LineNo) as int + col
+}
+
+fn feed(mut ed: edit.Ed, wire: str) {
+    let bytes = wire.bytes()
+    term.input_feed(mut ed.input, bytes, 0, bytes.len)
+    var key = term.key_new()
+    while term.input_next(mut ed.input, 1000, mut key) {
+        if key.kind == term.EV_MOUSE {
+            edit.mouse_event(mut ed, key)
+        } else {
+            edit.ed_handle_key(mut ed, key, 1000)
+        }
+    }
+}
+
+// A legacy Escape: the decoder's lone-ESC key, handed to the keymap.
+fn escape(mut ed: edit.Ed) {
+    var key = term.key_new()
+    key.kind = term.EV_KEY
+    key.ev = term.KEY_PRESS
+    key.code = term.KEY_ESCAPE
+    edit.ed_handle_key(mut ed, key, 1000)
+}
+
+// The kitty keyboard protocol's Escape, `CSI 27 u`.
+const KITTY_ESC: str = "\x1b[27u"
+
+fn positions(ed: edit.Ed) -> List[int] {
+    var out = List[int]()
+    for c in ed.wins[ed.win].cs.curs { (mut out).push(c.pos) }
+    out
+}
+
+fn anchors(ed: edit.Ed) -> List[int] {
+    var out = List[int]()
+    for c in ed.wins[ed.win].cs.curs { (mut out).push(c.anchor) }
+    out
+}
+
+fn primary_pos(ed: edit.Ed) -> int {
+    ed.wins[ed.win].cs.curs[ed.wins[ed.win].cs.primary].pos
+}
+
+fn primary_anchor(ed: edit.Ed) -> int {
+    ed.wins[ed.win].cs.curs[ed.wins[ed.win].cs.primary].anchor
+}
+
+fn count(ed: edit.Ed) -> int {
+    ed.wins[ed.win].cs.curs.len
+}
+
+fn same_ints(a: List[int], b: List[int]) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len { if a[i] != b[i] { return false } }
+    true
+}
+
+fn show(xs: List[int]) -> str {
+    var s = "["
+    for i in 0..xs.len {
+        if i != 0 { s = s + " " }
+        s = s + "{xs[i]}"
+    }
+    s + "]"
+}
+
+fn expect(ok: bool, detail: str) -> bool {
+    if !ok { print("  {detail}") }
+    ok
+}
+
+// ---- the motion oracle ---------------------------------------------------
+
+// What `wire` does to the caret `c` alone, in `mode`, from a fresh view.
+fn alone(mut ed: edit.Ed, mode: int, c: text.Cursor, wire: str) -> text.Cursor {
+    reset(mut ed, mode)
+    let w = ed.win
+    var one = List[text.Cursor]()
+    (mut one).push(copy c)
+    place(mut ed, one, c.pos)
+    feed(mut ed, wire)
+    copy ed.wins[w].cs.curs[ed.wins[w].cs.primary]
+}
+
+// `wire` over the carets `cs` (primary at `primary`) against each caret
+// alone, merged by the set's own rule with the primary's result governing:
+// same positions, anchors, primary and count. At least one caret other
+// than the primary must move, or the fixture proves nothing.
+fn group_matches_alone(
+    mut ed: edit.Ed,
+    mode: int,
+    cs: List[text.Cursor],
+    primary: int,
+    wire: str,
+    what: str,
+) -> bool {
+    var results = List[text.Cursor]()
+    var pi = 0
+    var moved = false
+    for i in 0..cs.len {
+        let r = alone(mut ed, mode, copy cs[i], wire)
+        if cs[i].pos == primary {
+            pi = i
+        } else if r.pos != cs[i].pos {
+            moved = true
+        }
+        (mut results).push(r)
+    }
+    if !moved {
+        print("  {what}: FIXTURE moves no caret but the primary")
+        return false
+    }
+    var want = text.cset_init(copy results[pi])
+    var rest = List[text.Cursor]()
+    for i in 0..results.len { if i != pi { (mut rest).push(copy results[i]) } }
+    assert(text.cset_add_many(mut want, rest), "the expected set fits")
+    reset(mut ed, mode)
+    place(mut ed, cs, primary)
+    let mode_before = ed.mode
+    feed(mut ed, wire)
+    var want_pos = List[int]()
+    var want_anchor = List[int]()
+    for c in want.curs {
+        (mut want_pos).push(c.pos)
+        (mut want_anchor).push(c.anchor)
+    }
+    let want_primary = want.curs[want.primary].pos
+    let _ = mode_before
+    expect(
+        same_ints(positions(ed), want_pos) &&
+            same_ints(anchors(ed), want_anchor) &&
+            primary_pos(ed) == want_primary,
+        "{what}: carets {show(positions(ed))} anchors {show(anchors(ed))} primary {primary_pos(ed)}; want {show(want_pos)} anchors {show(want_anchor)} primary {want_primary}",
+    )
+}
+
+fn motions_hold(
+    mut ed: edit.Ed,
+    mode: int,
+    cs: List[text.Cursor],
+    primary: int,
+    keys: List[(str, str)],
+) -> bool {
+    var ok = true
+    for (name, wire) in keys {
+        ok = group_matches_alone(mut ed, mode, cs, primary, wire, name) && ok
+    }
+    ok
+}
+
+fn text_lines() -> str {
+    "alpha beta\ngamma delta\nepsilon zeta\neta theta\niota kappa\nlambda mu\n"
+}
+
+fn block_lines() -> str {
+    "(one two)\n(three four)\n\n(five six)\n(seven eight)\n\n(nine ten)\n(eleven twelve)\n"
+}
+
+fn keys_l() -> List[(str, str)] {
+    [
+        ("L up", "\x1b[A"),
+        ("L down", "\x1b[B"),
+        ("L left", "\x1b[D"),
+        ("L right", "\x1b[C"),
+        ("L home", "\x1b[H"),
+        ("L end", "\x1b[F"),
+        ("L alt-left", "\x1b[1;3D"),
+        ("L alt-shift-up", "\x1b[1;4A"),
+        ("L g g", "gg"),
+        ("L G", "G"),
+    ]
+}
+
+fn keys_w() -> List[(str, str)] {
+    [
+        ("W up", "\x1b[A"),
+        ("W down", "\x1b[B"),
+        ("W left", "\x1b[D"),
+        ("W right", "\x1b[C"),
+        ("W ctrl-left", "\x1b[1;5D"),
+        ("W ctrl-right", "\x1b[1;5C"),
+        ("W alt-left", "\x1b[1;3D"),
+        ("W home", "\x1b[H"),
+        ("W end", "\x1b[F"),
+    ]
+}
+
+fn keys_b() -> List[(str, str)] {
+    [
+        ("B up", "\x1b[A"),
+        ("B down", "\x1b[B"),
+        ("B left", "\x1b[D"),
+        ("B right", "\x1b[C"),
+        ("B alt-left", "\x1b[1;3D"),
+    ]
+}
+
+fn keys_i() -> List[(str, str)] {
+    [
+        ("I up", "\x1b[A"),
+        ("I down", "\x1b[B"),
+        ("I left", "\x1b[D"),
+        ("I right", "\x1b[C"),
+        ("I home", "\x1b[H"),
+        ("I end", "\x1b[F"),
+        ("I ctrl-a", "\x01"),
+        ("I ctrl-e", "\x05"),
+        ("I alt-b", "\x1bb"),
+        ("I alt-f", "\x1bf"),
+        ("I alt-left", "\x1b[1;3D"),
+        ("I alt-right", "\x1b[1;3C"),
+        ("I ctrl-left", "\x1b[1;5D"),
+        ("I ctrl-right", "\x1b[1;5C"),
+    ]
+}
+
+fn keys_h(unit: int) -> List[(str, str)] {
+    var keys = List[(str, str)]()
+    for k in [
+        ("H left", "\x1b[D"),
+        ("H right", "\x1b[C"),
+        ("H up", "\x1b[A"),
+        ("H down", "\x1b[B"),
+        ("H shift-left", "\x1b[1;2D"),
+        ("H shift-right", "\x1b[1;2C"),
+        ("H shift-up", "\x1b[1;2A"),
+        ("H shift-down", "\x1b[1;2B"),
+    ] {
+        (mut keys).push(k)
+    }
+    if unit == edit.MODE_L {
+        (mut keys).push(("H(L) alt-left", "\x1b[1;3D"))
+        (mut keys).push(("H(L) alt-right", "\x1b[1;3C"))
+        (mut keys).push(("H(L) home", "\x1b[H"))
+        (mut keys).push(("H(L) end", "\x1b[F"))
+    } else if unit == edit.MODE_W {
+        (mut keys).push(("H(W) ctrl-left", "\x1b[1;5D"))
+        (mut keys).push(("H(W) ctrl-right", "\x1b[1;5C"))
+        (mut keys).push(("H(W) alt-left", "\x1b[1;3D"))
+        (mut keys).push(("H(W) home", "\x1b[H"))
+        (mut keys).push(("H(W) end", "\x1b[F"))
+    } else if unit == edit.MODE_B {
+        (mut keys).push(("H(B) alt-left", "\x1b[1;3D"))
+    } else {
+        (mut keys).push(("H(I) home", "\x1b[H"))
+        (mut keys).push(("H(I) end", "\x1b[F"))
+    }
+    keys
+}
+
+// Two carets: lines 1 and 3 at column 2, the lower one primary (placed
+// last, as Ctrl+Alt+Down would leave it). Five: lines 1-5.
+fn two(ed: edit.Ed) -> (List[text.Cursor], int) {
+    (carets([at(ed, 1, 2), at(ed, 3, 2)]), at(ed, 3, 2))
+}
+
+fn five(ed: edit.Ed) -> (List[text.Cursor], int) {
+    (
+        carets([at(ed, 1, 2), at(ed, 2, 2), at(ed, 3, 2), at(ed, 4, 2), at(ed, 5, 2)]),
+        at(ed, 5, 2),
+    )
+}
+
+fn block_two(ed: edit.Ed) -> (List[text.Cursor], int) {
+    (carets([at(ed, 1, 3), at(ed, 4, 3)]), at(ed, 4, 3))
+}
+
+fn block_five(ed: edit.Ed) -> (List[text.Cursor], int) {
+    (
+        carets([at(ed, 0, 3), at(ed, 1, 3), at(ed, 3, 3), at(ed, 4, 3), at(ed, 6, 3)]),
+        at(ed, 6, 3),
+    )
+}
+
+fn motions_mode(mode: int, n: int) -> bool {
+    let seed = if mode == edit.MODE_B then block_lines() else text_lines()
+    var ed = fixture(seed, mode)
+    let (cs, p) = if mode == edit.MODE_B {
+        if n == 2 then block_two(ed) else block_five(ed)
+    } else {
+        if n == 2 then two(ed) else five(ed)
+    }
+    let keys = if mode == edit.MODE_L {
+        keys_l()
+    } else if mode == edit.MODE_W {
+        keys_w()
+    } else if mode == edit.MODE_B {
+        keys_b()
+    } else {
+        keys_i()
+    }
+    motions_hold(mut ed, mode, cs, p, keys)
+}
+
+// H over each unit: every caret moves its own active end and keeps its
+// anchor; Shift+arrows extend each selection.
+fn motions_h(n: int) -> bool {
+    var ok = true
+    for unit in [edit.MODE_L, edit.MODE_W, edit.MODE_B, edit.MODE_I] {
+        let seed = if unit == edit.MODE_B then block_lines() else text_lines()
+        var ed = fixture(seed, h_over(unit))
+        let (cs, p) = if unit == edit.MODE_B {
+            if n == 2 then block_two(ed) else block_five(ed)
+        } else {
+            if n == 2 then two(ed) else five(ed)
+        }
+        ok = motions_hold(mut ed, h_over(unit), cs, p, keys_h(unit)) && ok
+    }
+    // Shift+arrows from Insert: one entry into H, then each caret extends.
+    var ed = fixture(text_lines(), edit.MODE_I)
+    let (cs, p) = if n == 2 then two(ed) else five(ed)
+    reset(mut ed, edit.MODE_I)
+    place(mut ed, cs, p)
+    feed(mut ed, "\x1b[1;2C")
+    feed(mut ed, "\x1b[1;2C")
+    var want_pos = List[int]()
+    var want_anchor = List[int]()
+    for c in cs {
+        (mut want_pos).push(c.pos + 2)
+        (mut want_anchor).push(c.pos)
+    }
+    ok = expect(
+        ed.mode == edit.MODE_H &&
+            same_ints(positions(ed), want_pos) &&
+            same_ints(anchors(ed), want_anchor) &&
+            primary_pos(ed) == p + 2,
+        "I shift-right twice: mode {edit.mode_name(ed.mode)}, carets {show(positions(ed))} anchors {show(anchors(ed))}; want {show(want_pos)} anchors {show(want_anchor)}",
+    ) &&
+        ok
+    ok
+}
+
+// ---- edges, merges, columns ---------------------------------------------
+
+fn edge_first_line() -> bool {
+    var ok = true
+    var ed = fixture(text_lines(), edit.MODE_L)
+    // The stopped caret is the primary; L's line unit does not jump to the
+    // start of the text with several carets.
+    for mode in [edit.MODE_L, edit.MODE_W, edit.MODE_I, h_over(edit.MODE_L)] {
+        reset(mut ed, mode)
+        place(mut ed, carets([at(ed, 0, 3), at(ed, 2, 3), at(ed, 4, 3)]), at(ed, 0, 3))
+        feed(mut ed, "\x1b[A")
+        ok = expect(
+            same_ints(positions(ed), [at(ed, 0, 3), at(ed, 1, 3), at(ed, 3, 3)]) &&
+                primary_pos(ed) == at(ed, 0, 3),
+            "mode {mode}, primary on the first line: {show(positions(ed))} primary {primary_pos(ed)}",
+        ) &&
+            ok
+        // Again: the caret from line 1 lands on the stopped one and merges.
+        feed(mut ed, "\x1b[A")
+        ok = expect(
+            same_ints(positions(ed), [at(ed, 0, 3), at(ed, 2, 3)]) &&
+                primary_pos(ed) == at(ed, 0, 3),
+            "mode {mode}, a second Up merges onto the stopped caret: {show(positions(ed))}",
+        ) &&
+            ok
+        // The stopped caret is a secondary, the primary in the middle.
+        reset(mut ed, mode)
+        place(mut ed, carets([at(ed, 0, 3), at(ed, 2, 3), at(ed, 4, 3)]), at(ed, 2, 3))
+        feed(mut ed, "\x1b[A")
+        ok = expect(
+            same_ints(positions(ed), [at(ed, 0, 3), at(ed, 1, 3), at(ed, 3, 3)]) &&
+                primary_pos(ed) == at(ed, 1, 3),
+            "mode {mode}, a secondary on the first line: {show(positions(ed))} primary {primary_pos(ed)}",
+        ) &&
+            ok
+    }
+    // One caret in L keeps C's behaviour: the start of the text.
+    reset(mut ed, edit.MODE_L)
+    place(mut ed, carets([at(ed, 0, 3)]), at(ed, 0, 3))
+    feed(mut ed, "\x1b[A")
+    ok = expect(primary_pos(ed) == 0, "one caret in L: Up on the first line goes to 0") && ok
+    ok
+}
+
+fn last_lines() -> str {
+    "aaaa\nbbbb\ncccc\ndddd\neeee"
+}
+
+fn edge_last_line() -> bool {
+    var ok = true
+    var ed = fixture(last_lines(), edit.MODE_L)
+    for mode in [edit.MODE_L, edit.MODE_W, edit.MODE_I, h_over(edit.MODE_L)] {
+        reset(mut ed, mode)
+        place(mut ed, carets([at(ed, 0, 2), at(ed, 2, 2), at(ed, 4, 2)]), at(ed, 4, 2))
+        feed(mut ed, "\x1b[B")
+        ok = expect(
+            same_ints(positions(ed), [at(ed, 1, 2), at(ed, 3, 2), at(ed, 4, 2)]) &&
+                primary_pos(ed) == at(ed, 4, 2),
+            "mode {mode}, primary on the last line: {show(positions(ed))} primary {primary_pos(ed)}",
+        ) &&
+            ok
+        reset(mut ed, mode)
+        place(mut ed, carets([at(ed, 0, 2), at(ed, 2, 2), at(ed, 4, 2)]), at(ed, 0, 2))
+        feed(mut ed, "\x1b[B")
+        ok = expect(
+            same_ints(positions(ed), [at(ed, 1, 2), at(ed, 3, 2), at(ed, 4, 2)]) &&
+                primary_pos(ed) == at(ed, 1, 2),
+            "mode {mode}, a secondary on the last line: {show(positions(ed))} primary {primary_pos(ed)}",
+        ) &&
+            ok
+    }
+    reset(mut ed, edit.MODE_L)
+    place(mut ed, carets([at(ed, 4, 2)]), at(ed, 4, 2))
+    feed(mut ed, "\x1b[B")
+    ok = expect(primary_pos(ed) == 24, "one caret in L: Down on the last line goes to the end") && ok
+    ok
+}
+
+fn edge_start_of_text() -> bool {
+    var ok = true
+    var ed = fixture("abc\nabc", edit.MODE_I)
+    // I: the caret at 0 stays, the others step left. W: Left is the word
+    // unit, so the caret at 2 reaches 0 and merges with the stopped one.
+    for (mode, want) in [(edit.MODE_I, [0, 1, 5]), (edit.MODE_W, [0, 4])] {
+        reset(mut ed, mode)
+        place(mut ed, carets([0, 2, 6]), 6)
+        feed(mut ed, "\x1b[D")
+        ok = expect(
+            same_ints(positions(ed), want) && primary_pos(ed) == want[want.len - 1],
+            "mode {mode}: Left with a caret at the start of the text: {show(positions(ed))}",
+        ) &&
+            ok
+    }
+    ok
+}
+
+fn edge_end_of_text() -> bool {
+    var ok = true
+    var ed = fixture("abc\nabc", edit.MODE_I)
+    reset(mut ed, edit.MODE_I)
+    place(mut ed, carets([1, 6, 7]), 1)
+    feed(mut ed, "\x1b[C")
+    ok = expect(
+        same_ints(positions(ed), [2, 7]) && primary_pos(ed) == 2,
+        "I: the caret at the end stays and the one behind it merges onto it: {show(positions(ed))}",
+    ) &&
+        ok
+    reset(mut ed, edit.MODE_W)
+    place(mut ed, carets([0, 7]), 0)
+    feed(mut ed, "\x1b[C")
+    ok = expect(
+        count(ed) == 2 && positions(ed)[1] == 7 && primary_pos(ed) > 0,
+        "W: the caret at the end stays while the primary moves: {show(positions(ed))}",
+    ) &&
+        ok
+    ok
+}
+
+fn merge_two() -> bool {
+    var ok = true
+    var ed = fixture("abcdef\nxyz", edit.MODE_L)
+    // With the primary: both go to the line start, one caret, the primary.
+    reset(mut ed, edit.MODE_L)
+    place(mut ed, carets([2, 4]), 4)
+    let stamp = ed.wins[ed.win].cs.stamps[ed.wins[ed.win].cs.primary]
+    feed(mut ed, "\x1b[D")
+    ok = expect(
+        same_ints(positions(ed), [0]) &&
+            ed.wins[ed.win].cs.stamps[ed.wins[ed.win].cs.primary] == stamp,
+        "two carets onto one position become the primary: {show(positions(ed))}",
+    ) &&
+        ok
+    ok = expect(!ed.msg.active || !ed.msg.text.contains("merged"), "no merge message for a motion") && ok
+    // Without it: two secondaries merge, the primary is untouched.
+    reset(mut ed, edit.MODE_L)
+    place(mut ed, carets([2, 4, 8]), 8)
+    feed(mut ed, "\x1b[D")
+    ok = expect(
+        same_ints(positions(ed), [0, 7]) && primary_pos(ed) == 7,
+        "two secondaries merge apart from the primary: {show(positions(ed))} primary {primary_pos(ed)}",
+    ) &&
+        ok
+    // Two H selections that come to touch become one.
+    reset(mut ed, h_over(edit.MODE_I))
+    var two_sel = List[text.Cursor]()
+    (mut two_sel).push(sel(0, 2))
+    (mut two_sel).push(sel(3, 4))
+    place(mut ed, two_sel, 4)
+    feed(mut ed, "\x1b[C")
+    ok = expect(
+        count(ed) == 1 && primary_pos(ed) == 5 && primary_anchor(ed) == 0,
+        "touching selections become one: {show(positions(ed))} anchors {show(anchors(ed))}",
+    ) &&
+        ok
+    ok
+}
+
+fn column_lines() -> str {
+    "abcdef\nab\nabcdef\nabcdefgh\nab\nabcdefgh"
+}
+
+fn remembered_column() -> bool {
+    var ok = true
+    var ed = fixture(column_lines(), edit.MODE_I)
+    for mode in [edit.MODE_I, edit.MODE_L, edit.MODE_W] {
+        reset(mut ed, mode)
+        place(mut ed, carets([at(ed, 0, 5), at(ed, 2, 4)]), at(ed, 2, 4))
+        let down = [
+            [at(ed, 1, 2), at(ed, 3, 4)],
+            [at(ed, 2, 5), at(ed, 4, 2)],
+            [at(ed, 3, 5), at(ed, 5, 4)],
+        ]
+        for i in 0..3 {
+            feed(mut ed, "\x1b[B")
+            ok = expect(
+                same_ints(positions(ed), down[i]),
+                "mode {mode}, Down {i + 1}: {show(positions(ed))}, want {show(down[i])}",
+            ) &&
+                ok
+        }
+        let up = [
+            [at(ed, 2, 5), at(ed, 4, 2)],
+            [at(ed, 1, 2), at(ed, 3, 4)],
+            [at(ed, 0, 5), at(ed, 2, 4)],
+        ]
+        for i in 0..3 {
+            feed(mut ed, "\x1b[A")
+            ok = expect(
+                same_ints(positions(ed), up[i]),
+                "mode {mode}, Up {i + 1}: {show(positions(ed))}, want {show(up[i])}",
+            ) &&
+                ok
+        }
+    }
+    // A tab before the column: each caret keeps its own display column,
+    // and a caret may land where another stood a moment before.
+    reseed(mut ed, "a\tbc\nx\na\tbc\nx\na\tbc", edit.MODE_I)
+    place(mut ed, carets([3, 10]), 10)
+    feed(mut ed, "\x1b[B")
+    ok = expect(same_ints(positions(ed), [6, 13]), "tab, Down 1: {show(positions(ed))}") && ok
+    feed(mut ed, "\x1b[B")
+    ok = expect(same_ints(positions(ed), [10, 17]), "tab, Down 2: {show(positions(ed))}") && ok
+    ok
+}
+
+fn numbered_lines(n: int) -> str {
+    var s = ""
+    for i in 0..n {
+        if i != 0 { s = s + "\n" }
+        s = s + (if i < 10 then "l0{i}" else "l{i}")
+    }
+    s
+}
+
+fn primary_view() -> bool {
+    var ok = true
+    var ed = fixture(numbered_lines(60), edit.MODE_L)
+    let w = ed.win
+    let b = ed.wins[w].buf
+    // The primary near the top, a secondary far below the view: the view
+    // stays, the secondary still moves.
+    reset(mut ed, edit.MODE_L)
+    place(mut ed, carets([at(ed, 2, 1), at(ed, 50, 1)]), at(ed, 2, 1))
+    let stamp = ed.wins[w].cs.stamps[ed.wins[w].cs.primary]
+    feed(mut ed, "\x1b[B")
+    ok = expect(
+        same_ints(positions(ed), [at(ed, 3, 1), at(ed, 51, 1)]) &&
+            ed.wins[w].vp.top == 0 &&
+            ed.wins[w].cs.stamps[ed.wins[w].cs.primary] == stamp,
+        "primary above: {show(positions(ed))} top {ed.wins[w].vp.top}",
+    ) &&
+        ok
+    // The primary far below: the view follows it, not the secondary.
+    reset(mut ed, edit.MODE_L)
+    place(mut ed, carets([at(ed, 2, 1), at(ed, 50, 1)]), at(ed, 50, 1))
+    feed(mut ed, "\x1b[B")
+    let line = text.textbuf_line_of(ed.bufs[b].ec.tb, primary_pos(ed) as text.ByteOff) as int
+    let (visible, _) = edit.vp_row_of_line(mut ed.wins[w], ed.bufs[b].ec.tb, line, 0)
+    ok = expect(
+        same_ints(positions(ed), [at(ed, 3, 1), at(ed, 51, 1)]) && visible && ed.wins[w].vp.top > 3,
+        "primary below: {show(positions(ed))} top {ed.wins[w].vp.top} visible {visible}",
+    ) &&
+        ok
+    ok
+}
+
+// One page key over carets on lines start - 2, start, start + 2 (column
+// 1, the middle one primary) from a view whose top is `top`: the primary
+// lands where one caret would, the others move by its line delta.
+fn page_case(mut ed: edit.Ed, top: int, start: int, wire: str, name: str) -> bool {
+    let w = ed.win
+    let b = ed.wins[w].buf
+    reset(mut ed, edit.MODE_L)
+    ed.wins[w].vp.top = top
+    edit.vp_invalidate(mut ed.wins[w])
+    place(mut ed, carets([at(ed, start, 1)]), at(ed, start, 1))
+    feed(mut ed, wire)
+    let solo = primary_pos(ed)
+    let d = text.textbuf_line_of(ed.bufs[b].ec.tb, solo as text.ByteOff) as int - start
+    reset(mut ed, edit.MODE_L)
+    ed.wins[w].vp.top = top
+    edit.vp_invalidate(mut ed.wins[w])
+    place(mut ed, carets([at(ed, start - 2, 1), at(ed, start, 1), at(ed, start + 2, 1)]), at(ed, start, 1))
+    feed(mut ed, wire)
+    let want = [at(ed, start - 2 + d, 1), solo, at(ed, start + 2 + d, 1)]
+    expect(d != 0, "{name}: one caret moves") &&
+        expect(
+            same_ints(positions(ed), want) && primary_pos(ed) == solo,
+            "{name}: {show(positions(ed))}, want {show(want)} (delta {d})",
+        )
+}
+
+// PgDn/PgUp: the primary as one caret; the others by its line delta,
+// stopping at the first or last line.
+fn page_motions() -> bool {
+    var ok = true
+    var ed = fixture(numbered_lines(100), edit.MODE_L)
+    let w = ed.win
+    ok = page_case(mut ed, 0, 3, "\x1b[6~", "page down") && ok
+    ok = page_case(mut ed, 50, 60, "\x1b[5~", "page up") && ok
+    // A caret near the end stops on the last line.
+    reset(mut ed, edit.MODE_L)
+    place(mut ed, carets([at(ed, 2, 1), at(ed, 97, 1)]), at(ed, 2, 1))
+    feed(mut ed, "\x1b[6~")
+    ok = expect(
+        positions(ed)[count(ed) - 1] == at(ed, 99, 1) && primary_pos(ed) > at(ed, 2, 1),
+        "page down: the caret near the end stops on the last line: {show(positions(ed))}",
+    ) &&
+        ok
+    // A caret near the start stops on the first line.
+    reset(mut ed, edit.MODE_L)
+    ed.wins[w].vp.top = 50
+    edit.vp_invalidate(mut ed.wins[w])
+    place(mut ed, carets([at(ed, 1, 1), at(ed, 60, 1)]), at(ed, 60, 1))
+    feed(mut ed, "\x1b[5~")
+    ok = expect(
+        positions(ed)[0] == at(ed, 0, 1) && primary_pos(ed) < at(ed, 60, 1),
+        "page up: the caret near the start stops on the first line: {show(positions(ed))}",
+    ) &&
+        ok
+    ok
+}
+
+fn count_prefix() -> bool {
+    var ed = fixture(numbered_lines(10), edit.MODE_L)
+    reset(mut ed, edit.MODE_L)
+    place(mut ed, carets([at(ed, 0, 1), at(ed, 4, 1), at(ed, 8, 1)]), at(ed, 0, 1))
+    feed(mut ed, "3\x1b[B")
+    expect(
+        same_ints(positions(ed), [at(ed, 3, 1), at(ed, 7, 1), at(ed, 9, 1)]) &&
+            primary_pos(ed) == at(ed, 3, 1),
+        "3 Down: each caret three lines, the last stopping on the last line: {show(positions(ed))}",
+    )
+}
+
+fn recorded_replay() -> bool {
+    var ok = true
+    var ed = fixture(text_lines(), edit.MODE_I)
+    reset(mut ed, edit.MODE_I)
+    let start = carets([at(ed, 1, 2), at(ed, 2, 2), at(ed, 3, 2)])
+    place(mut ed, start, at(ed, 3, 2))
+    assert(edit.record_start(mut ed, 'q' as int), "record")
+    feed(mut ed, "\x1b[B")
+    feed(mut ed, "\x1b[C")
+    let events = ed.rec.ev.len
+    assert(edit.record_stop(mut ed) == edit.CMD_OK, "stop")
+    let want = [at(ed, 2, 3), at(ed, 3, 3), at(ed, 4, 3)]
+    ok = expect(same_ints(positions(ed), want), "live: {show(positions(ed))}") && ok
+    ok = expect(events == 2, "one recorded event a key, {events}") && ok
+    reset(mut ed, edit.MODE_I)
+    place(mut ed, start, at(ed, 3, 2))
+    ok = expect(edit.macro_replay(mut ed, 'q' as int, 1) == edit.CMD_OK, "replay") && ok
+    ok = expect(
+        same_ints(positions(ed), want) && primary_pos(ed) == at(ed, 4, 3),
+        "replayed: {show(positions(ed))}",
+    ) &&
+        ok
+    ok
+}
+
+// Wrap mode: every caret moves by display rows; the primary keeps the
+// window's display-column goal, another caret aims at its current
+// display column (it remembers none through a short row). The long lines
+// wrap into two full rows and a third of five characters.
+fn wrap_mode() -> bool {
+    var ok = true
+    var ed = fixture("x\ny\nz", edit.MODE_I)
+    let w = ed.win
+    let cols = ed.wins[w].vp.cols
+    ok = expect(cols > 20, "a window {cols} columns wide") && ok
+    var long = ""
+    for _ in 0..2 * cols + 5 { long = long + "a" }
+    reseed(mut ed, long + "\nshort\n" + long, edit.MODE_I)
+    ed.wins[w].vp.wrap = true
+    edit.vp_invalidate(mut ed.wins[w])
+    let second = at(ed, 2, 0)
+    place(mut ed, carets([10, second + 10]), second + 10)
+    feed(mut ed, "\x1b[B")
+    ok = expect(
+        same_ints(positions(ed), [cols + 10, second + cols + 10]),
+        "Down one display row: {show(positions(ed))}",
+    ) &&
+        ok
+    feed(mut ed, "\x1b[B")
+    ok = expect(
+        same_ints(positions(ed), [2 * cols + 5, second + 2 * cols + 5]),
+        "Down onto the short row: {show(positions(ed))}",
+    ) &&
+        ok
+    feed(mut ed, "\x1b[A")
+    ok = expect(
+        same_ints(positions(ed), [cols + 5, second + cols + 10]),
+        "Up: the primary back at column 10, the other at the short row's 5: {show(positions(ed))}",
+    ) &&
+        ok
+    ed.wins[w].vp.wrap = false
+    ok
+}
+
+fn thousand() -> bool {
+    var ok = true
+    var s = ""
+    for i in 0..1001 {
+        if i != 0 { s = s + "\n" }
+        s = s + "x"
+    }
+    var ed = fixture(s, edit.MODE_L)
+    reset(mut ed, edit.MODE_L)
+    var ps = List[int]()
+    for i in 0..1000 { (mut ps).push(i * 2) }
+    place(mut ed, carets(ps), 0)
+    let stamp = ed.wins[ed.win].cs.stamps[ed.wins[ed.win].cs.primary]
+    feed(mut ed, "\x1b[B")
+    var want = List[int]()
+    for i in 1..1001 { (mut want).push(i * 2) }
+    ok = expect(same_ints(positions(ed), want) && primary_pos(ed) == 2, "1000 carets down one line") && ok
+    feed(mut ed, "G")
+    ok = expect(
+        count(ed) == 1 &&
+            primary_pos(ed) == 2001 &&
+            ed.wins[ed.win].cs.stamps[ed.wins[ed.win].cs.primary] == stamp,
+        "G merges all 1000 into the primary: {count(ed)} at {primary_pos(ed)}",
+    ) &&
+        ok
+    ok
+}
+
+// ---- Ctrl+Alt+Up / Ctrl+Alt+Down ----------------------------------------
+
+fn add_lines() -> str {
+    var s = ""
+    for _ in 0..12 { s = s + "abcd\n" }
+    s
+}
+
+fn add_beyond(below: bool) -> bool {
+    var ok = true
+    var ed = fixture(add_lines(), edit.MODE_L)
+    for m in [edit.MODE_L, edit.MODE_W, edit.MODE_B, edit.MODE_I] {
+        reset(mut ed, m)
+        // Lines 5, 6, 7 at column 2; the middle one primary, remembering
+        // column 3 (as after a short line).
+        place(mut ed, carets([at(ed, 5, 2), at(ed, 6, 2), at(ed, 7, 2)]), at(ed, 6, 2))
+        let p = ed.wins[ed.win].cs.primary
+        ed.wins[ed.win].cs.curs[p].goal_col = 3
+        feed(mut ed, if below then "\x1b[1;7B" else "\x1b[1;7A")
+        let added = if below then at(ed, 8, 3) else at(ed, 4, 3)
+        let want = if below {
+            [at(ed, 5, 2), at(ed, 6, 2), at(ed, 7, 2), added]
+        } else {
+            [added, at(ed, 5, 2), at(ed, 6, 2), at(ed, 7, 2)]
+        }
+        let np = ed.wins[ed.win].cs.primary
+        ok = expect(
+            same_ints(positions(ed), want) &&
+                primary_pos(ed) == added &&
+                ed.wins[ed.win].cs.curs[np].goal_col == 3 &&
+                ed.mode == m,
+            "mode {m}: {show(positions(ed))} primary {primary_pos(ed)}, want {show(want)} primary {added}",
+        ) &&
+            ok
+    }
+    // The command-line form is the same operation.
+    reset(mut ed, edit.MODE_L)
+    place(mut ed, carets([at(ed, 5, 2), at(ed, 6, 2), at(ed, 7, 2)]), at(ed, 6, 2))
+    edit.cmdline_open(mut ed, edit.PROMPT_CMD, if below then "cursor-below" else "cursor-above")
+    feed(mut ed, "\r")
+    let added = if below then at(ed, 8, 2) else at(ed, 4, 2)
+    ok = expect(
+        count(ed) == 4 && primary_pos(ed) == added && ed.mode == edit.MODE_L,
+        "the alias: {show(positions(ed))} primary {primary_pos(ed)}",
+    ) &&
+        ok
+    ok
+}
+
+fn add_nothing_at_edges() -> bool {
+    var ok = true
+    var ed = fixture("abcd\nabcd\nabcd\nabcd", edit.MODE_L)
+    for m in [edit.MODE_L, edit.MODE_W, edit.MODE_B, edit.MODE_I] {
+        // The topmost caret on the first line, the primary below it.
+        reset(mut ed, m)
+        place(mut ed, carets([at(ed, 0, 2), at(ed, 2, 2)]), at(ed, 2, 2))
+        let stamps = copy ed.wins[ed.win].cs.stamps
+        let next = ed.wins[ed.win].cs.next_stamp
+        feed(mut ed, "\x1b[1;7A")
+        ok = expect(
+            same_ints(positions(ed), [at(ed, 0, 2), at(ed, 2, 2)]) &&
+                primary_pos(ed) == at(ed, 2, 2) &&
+                same_ints(ed.wins[ed.win].cs.stamps, stamps) &&
+                ed.wins[ed.win].cs.next_stamp == next &&
+                ed.msg.active &&
+                ed.msg.text.contains("No line above"),
+            "mode {m}, first line: {show(positions(ed))} primary {primary_pos(ed)}",
+        ) &&
+            ok
+        // The bottommost on the last line, the primary above it.
+        reset(mut ed, m)
+        place(mut ed, carets([at(ed, 1, 2), at(ed, 3, 2)]), at(ed, 1, 2))
+        let next2 = ed.wins[ed.win].cs.next_stamp
+        feed(mut ed, "\x1b[1;7B")
+        ok = expect(
+            same_ints(positions(ed), [at(ed, 1, 2), at(ed, 3, 2)]) &&
+                primary_pos(ed) == at(ed, 1, 2) &&
+                ed.wins[ed.win].cs.next_stamp == next2 &&
+                ed.msg.active &&
+                ed.msg.text.contains("No line below"),
+            "mode {m}, last line: {show(positions(ed))} primary {primary_pos(ed)}",
+        ) &&
+            ok
+    }
+    ok
+}
+
+// ---- Escape ----------------------------------------------------------------
+
+fn three_carets(mut ed: edit.Ed) {
+    place(mut ed, carets([at(ed, 1, 2), at(ed, 2, 2), at(ed, 3, 2)]), at(ed, 2, 2))
+}
+
+// The first Escape over several carets in `mode` (L, W or B): one caret,
+// the primary, where it was, the mode kept; the second as today (L).
+fn esc_unit(mode: int, kitty: bool) -> bool {
+    var ok = true
+    var ed = fixture(text_lines(), mode)
+    reset(mut ed, mode)
+    three_carets(mut ed)
+    let p = at(ed, 2, 2)
+    let stamp = ed.wins[ed.win].cs.stamps[ed.wins[ed.win].cs.primary]
+    if kitty { feed(mut ed, KITTY_ESC) } else { escape(mut ed) }
+    ok = expect(
+        count(ed) == 1 &&
+            primary_pos(ed) == p &&
+            primary_anchor(ed) == p &&
+            ed.wins[ed.win].cs.stamps[0] == stamp &&
+            ed.mode == mode,
+        "{edit.mode_name(mode)} first Escape: {count(ed)} carets at {show(positions(ed))}, mode {edit.mode_name(ed.mode)}",
+    ) &&
+        ok
+    if kitty { feed(mut ed, KITTY_ESC) } else { escape(mut ed) }
+    ok = expect(
+        count(ed) == 1 && primary_pos(ed) == p && ed.mode == edit.MODE_L,
+        "{edit.mode_name(mode)} second Escape: mode {edit.mode_name(ed.mode)}",
+    ) &&
+        ok
+    ok
+}
+
+fn esc_insert(kitty: bool) -> bool {
+    var ok = true
+    var ed = fixture(text_lines(), edit.MODE_I)
+    reset(mut ed, edit.MODE_I)
+    three_carets(mut ed)
+    feed(mut ed, "X")
+    ok = expect(ed.insert_txn && count(ed) == 3, "typing at three carets") && ok
+    let p = primary_pos(ed)
+    if kitty { feed(mut ed, KITTY_ESC) } else { escape(mut ed) }
+    ok = expect(
+        count(ed) == 1 && primary_pos(ed) == p && ed.mode == edit.MODE_I && !ed.insert_txn,
+        "I first Escape: {count(ed)} carets at {show(positions(ed))}, mode {edit.mode_name(ed.mode)}, run open {ed.insert_txn}",
+    ) &&
+        ok
+    feed(mut ed, "Y")
+    let b = ed.wins[ed.win].buf
+    let got = str_from_utf8(text.textbuf_bytes(ed.bufs[b].ec.tb)) else ""
+    ok = expect(
+        got == "alpha beta\ngaXmma delta\nepXYsilon zeta\netXa theta\niota kappa\nlambda mu\n",
+        "Insert kept: the next key types at the primary alone: {got}",
+    ) &&
+        ok
+    if kitty { feed(mut ed, KITTY_ESC) } else { escape(mut ed) }
+    ok = expect(ed.mode == edit.MODE_L && count(ed) == 1, "I second Escape: mode {edit.mode_name(ed.mode)}") && ok
+    ok
+}
+
+fn esc_highlight(kitty: bool) -> bool {
+    var ok = true
+    var ed = fixture(text_lines(), edit.MODE_I)
+    reset(mut ed, edit.MODE_I)
+    assert(edit.mode_enter_highlight(mut ed, edit.MODE_I, false) == edit.CMD_OK, "H from I")
+    var sels = List[text.Cursor]()
+    (mut sels).push(sel(at(ed, 1, 1), at(ed, 1, 3)))
+    (mut sels).push(sel(at(ed, 2, 1), at(ed, 2, 3)))
+    (mut sels).push(sel(at(ed, 3, 1), at(ed, 3, 3)))
+    place(mut ed, sels, at(ed, 2, 3))
+    if kitty { feed(mut ed, KITTY_ESC) } else { escape(mut ed) }
+    ok = expect(
+        count(ed) == 1 &&
+            primary_pos(ed) == at(ed, 2, 3) &&
+            primary_anchor(ed) == at(ed, 2, 1) &&
+            ed.mode == edit.MODE_H,
+        "H first Escape: {count(ed)} at {show(positions(ed))} anchors {show(anchors(ed))}, mode {edit.mode_name(ed.mode)}",
+    ) &&
+        ok
+    if kitty { feed(mut ed, KITTY_ESC) } else { escape(mut ed) }
+    ok = expect(
+        count(ed) == 1 &&
+            primary_pos(ed) == at(ed, 2, 3) &&
+            primary_anchor(ed) == at(ed, 2, 3) &&
+            ed.mode == edit.MODE_I,
+        "H second Escape: collapsed, back in its origin: mode {edit.mode_name(ed.mode)}",
+    ) &&
+        ok
+    ok
+}
+
+fn esc_kitty() -> bool {
+    var ok = true
+    for m in [edit.MODE_L, edit.MODE_W, edit.MODE_B] { ok = esc_unit(m, true) && ok }
+    ok = esc_insert(true) && ok
+    ok = esc_highlight(true) && ok
+    ok
+}
+
+// Controls: one caret, Escape as before in every mode.
+fn esc_one_caret() -> bool {
+    var ok = true
+    var ed = fixture(text_lines(), edit.MODE_L)
+    for (m, after) in [
+        (edit.MODE_L, edit.MODE_L),
+        (edit.MODE_W, edit.MODE_L),
+        (edit.MODE_B, edit.MODE_L),
+        (edit.MODE_I, edit.MODE_L),
+        (h_over(edit.MODE_W), edit.MODE_W),
+    ] {
+        reset(mut ed, m)
+        place(mut ed, carets([at(ed, 2, 2)]), at(ed, 2, 2))
+        escape(mut ed)
+        ok = expect(
+            ed.mode == after && count(ed) == 1 && primary_pos(ed) == at(ed, 2, 2),
+            "one caret in {m}: Escape gives {edit.mode_name(ed.mode)}",
+        ) &&
+            ok
+    }
+    ok
+}
+
+// Control: the prompt opened over several carets closes alone.
+fn esc_prompt_first() -> bool {
+    var ed = fixture(text_lines(), edit.MODE_L)
+    reset(mut ed, edit.MODE_L)
+    three_carets(mut ed)
+    edit.cmdline_open(mut ed, edit.PROMPT_CMD, "")
+    escape(mut ed)
+    expect(
+        !ed.cmdline.active && ed.mode == edit.MODE_L && count(ed) == 3,
+        "the prompt closes, the carets stay: {count(ed)}, mode {edit.mode_name(ed.mode)}",
+    )
+}
+
+// A recording made in H over several carets: its `)` is the Escape that
+// keeps only the primary and stays in H; the replay does the same.
+fn fletch_close_collapses() -> bool {
+    var ok = true
+    var ed = fixture(text_lines(), edit.MODE_L)
+    reset(mut ed, edit.MODE_L)
+    let start = carets([at(ed, 1, 2), at(ed, 2, 2), at(ed, 3, 2)])
+    place(mut ed, start, at(ed, 3, 2))
+    assert(edit.record_start(mut ed, 'z' as int), "record")
+    feed(mut ed, "h")
+    feed(mut ed, "\x1b[C")
+    escape(mut ed)
+    let emitted = str_from_utf8(edit.record_emit(ed.reg, ed.rec)) else ""
+    assert(edit.record_stop(mut ed) == edit.CMD_OK, "stop")
+    let live_pos = primary_pos(ed)
+    let live_anchor = primary_anchor(ed)
+    ok = expect(
+        ed.mode == edit.MODE_H && count(ed) == 1 && live_pos == at(ed, 3, 9),
+        "live: mode {edit.mode_name(ed.mode)}, {count(ed)} carets at {show(positions(ed))}",
+    ) &&
+        ok
+    ok = expect(emitted.contains("H(") && emitted.contains(")"), "the recording holds H( … ): {emitted}") && ok
+    reset(mut ed, edit.MODE_L)
+    place(mut ed, start, at(ed, 3, 2))
+    ok = expect(edit.macro_replay(mut ed, 'z' as int, 1) == edit.CMD_OK, "replay") && ok
+    ok = expect(
+        ed.mode == edit.MODE_H &&
+            count(ed) == 1 &&
+            primary_pos(ed) == live_pos &&
+            primary_anchor(ed) == live_anchor,
+        "replayed: mode {edit.mode_name(ed.mode)}, {count(ed)} carets at {show(positions(ed))}",
+    ) &&
+        ok
+    ok
+}
+
+// ---- the rows ---------------------------------------------------------------
+
+fn row(name: str, ok: bool) -> int {
+    if ok {
+        print("{name}: PASS")
+    } else {
+        print("FAIL {name}")
+    }
+    if ok then 0 else 1
+}
+
+fn run(i: int) -> (str, bool) {
+    match i {
+        0 => ("caret-group-motions-L-two", motions_mode(edit.MODE_L, 2)),
+        1 => ("caret-group-motions-L-five", motions_mode(edit.MODE_L, 5)),
+        2 => ("caret-group-motions-W-two", motions_mode(edit.MODE_W, 2)),
+        3 => ("caret-group-motions-W-five", motions_mode(edit.MODE_W, 5)),
+        4 => ("caret-group-motions-B-two", motions_mode(edit.MODE_B, 2)),
+        5 => ("caret-group-motions-B-five", motions_mode(edit.MODE_B, 5)),
+        6 => ("caret-group-motions-I-two", motions_mode(edit.MODE_I, 2)),
+        7 => ("caret-group-motions-I-five", motions_mode(edit.MODE_I, 5)),
+        8 => ("caret-group-motions-H-two", motions_h(2)),
+        9 => ("caret-group-motions-H-five", motions_h(5)),
+        10 => ("caret-group-first-line-stops", edge_first_line()),
+        11 => ("caret-group-last-line-stops", edge_last_line()),
+        12 => ("caret-group-start-of-text-stops", edge_start_of_text()),
+        13 => ("caret-group-end-of-text-stops", edge_end_of_text()),
+        14 => ("caret-group-merge-two", merge_two()),
+        15 => ("caret-group-remembered-column", remembered_column()),
+        16 => ("caret-group-primary-view", primary_view()),
+        17 => ("caret-group-page-motions", page_motions()),
+        18 => ("caret-group-count", count_prefix()),
+        19 => ("caret-group-recorded-replay", recorded_replay()),
+        20 => ("caret-group-wrap", wrap_mode()),
+        21 => ("caret-group-thousand", thousand()),
+        22 => ("caret-add-above-topmost", add_beyond(false)),
+        23 => ("caret-add-below-bottommost", add_beyond(true)),
+        24 => ("caret-add-nothing-at-edges", add_nothing_at_edges()),
+        25 => ("caret-esc-L", esc_unit(edit.MODE_L, false)),
+        26 => ("caret-esc-W", esc_unit(edit.MODE_W, false)),
+        27 => ("caret-esc-B", esc_unit(edit.MODE_B, false)),
+        28 => ("caret-esc-I", esc_insert(false)),
+        29 => ("caret-esc-H", esc_highlight(false)),
+        30 => ("caret-esc-kitty", esc_kitty()),
+        31 => ("caret-esc-one-caret-unchanged", esc_one_caret()),
+        32 => ("caret-esc-prompt-first", esc_prompt_first()),
+        _ => ("caret-group-fletch-close-collapses", fletch_close_collapses()),
+    }
+}
+
+const CASES: int = 34
+
+fn main() {
+    env_set("YEW_LOG", "/dev/null") else |_| {}
+    let chosen = (env_get("YEW_CARET_GROUP_CASE") else "-1").to_int() else -1
+    assert(chosen < CASES, "unknown caret-group case")
+    var bad = 0
+    for i in 0..CASES {
+        if chosen < 0 || chosen == i {
+            let (name, ok) = run(i)
+            bad += row(name, ok)
+        }
+    }
+    if bad != 0 { os_exit(1) }
+}
