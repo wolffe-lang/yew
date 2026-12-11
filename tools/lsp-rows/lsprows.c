@@ -21,8 +21,8 @@
  *                      diagnostics lists it
  *   lspw_edit_undo     an edit that breaks the file brings the error,
  *                      undo takes it away (the server's view follows)
- *   lspw_multicursor   one insert at two cursors breaks two lines (E:2);
- *                      undo mends both
+ *   lspw_multicursor   one insert at two cursors breaks two lines (E:2,
+ *                      read in Insert); undo mends both
  *   lspw_open_diag_lategit  lspw_open_diag with C yew's repository
  *                      discovery (two git calls) held by tools/lsp-rows/
  *                      lategit/git: answered before the badge in run 2 and
@@ -556,10 +556,14 @@ static void case_lspw_multicursor(PtyCtx *c)
     ptc_settle(c, 0);
     lsprow_command(c, "ed.cursor.add.below");
     ptc_settle(c, LSPROW_QUIET_MS);
-    ptc_keys(c, "i z esc");
+    /* The two errors are read while Insert still holds both carets: in
+     * this port the first Escape over several carets keeps only the
+     * primary and stays in Insert, and the second leaves it. Both editors
+     * pass through the same screens with these keys. */
+    ptc_keys(c, "i z");
     lsprow_wait(c, "E:2", "two cursors' insert did not bring two errors");
     lsprow_dump(c, "1-two");
-    ptc_keys(c, "u");
+    ptc_keys(c, "esc esc u");
     lsprow_wait_gone(c, "E:2", "undo did not mend both lines");
     lsprow_dump(c, "2-undo");
     force_quit(c);
@@ -588,7 +592,9 @@ static void case_lspf_mirror_sync(PtyCtx *c)
     /* Two cursors. */
     lsprow_command(c, "ed.cursor.add.below");
     ptc_settle(c, LSPROW_QUIET_MS);
-    ptc_keys(c, "i q esc");
+    /* Two Escapes: one caret, then out of Insert in this port; out of
+     * Insert, then nothing, in C. Either way the next key is the undo. */
+    ptc_keys(c, "i q esc esc");
     ptc_settle(c, LSPROW_QUIET_MS);
     ptc_keys(c, "u");
     ptc_settle(c, LSPROW_QUIET_MS);
