@@ -5,6 +5,32 @@ The format follows Keep a Changelog; the port has no release yet.
 
 ## Unreleased
 
+### Several carets move together, and Escape keeps one before it leaves (2026-12-10)
+
+- With several carets, every motion now moves every caret: the arrows, the
+  word and line motions, Home and End, `g g` and `G`, the page keys and
+  Shift with an arrow. Each caret moves from its own position and keeps its
+  own remembered column. A caret that cannot move stays where it is: on the
+  first line for Up, the last line for Down, the start or end of the text
+  for Left and Right. Carets that land on one position become one caret,
+  and the view keeps the primary visible. The page keys move the view and
+  the primary as before and every other caret by the same number of lines.
+  With line wrapping on, a caret other than the primary aims at its current
+  column on each row. Before this only the primary moved.
+- Ctrl+Alt+Up and Ctrl+Alt+Down (and `:cursor-above`, `:cursor-below`) add
+  a caret above the topmost caret or below the bottommost one, at the
+  primary's remembered column, and make it the primary. At the first or
+  last line they add nothing. They used to add beside the primary.
+- With several carets, the first Escape keeps only the primary and changes
+  nothing else: the mode stays, the primary stays where it is, and its
+  selection, if it has one, is kept. Only an Escape with one caret does
+  what Escape did before.
+- These are deliberate differences from the C editor, which moves only the
+  primary and keeps every caret on Escape outside Highlight. Three of its
+  PTY goldens hold several carets through a motion or an Escape; they are
+  recorded as approved differences with this editor's own snapshots, and
+  the C goldens themselves are unchanged.
+
 ### Selections stand apart on 256-colour and truecolor terminals (2026-12-05)
 
 - A selection is now painted in a blue that stands apart from the
