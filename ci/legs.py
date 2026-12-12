@@ -128,7 +128,7 @@ def legs(event, leave=(), labels=()):
     out = {"matrix_" + j: [l for l in v if merge_leg(j, l)] for j, v in MATRIX.items()}
     if "oracle-macos" in leave:
         out["matrix_oracle"] = [l for l in out["matrix_oracle"] if l["os"] != MAC]
-    perf_selected = event != "pull_request" or "full-matrix" in labels
+    perf_selected = True
     out.update(macos_fuzz=event in FUZZ_EVENTS and "macos-fuzz" not in leave,
                macos_perf=perf_selected and "macos-perf" not in leave)
     why = "%s: the merge's legs (the macOS port is the nightly's)" % (event or "no event")
