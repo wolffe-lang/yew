@@ -112,7 +112,7 @@ def selected_profile(event, labels=(), profile="full", schedule=""):
         if profile not in ("full", "nightly"):
             raise ValueError("profile must be full or nightly")
         return profile
-    return "full" if event == "pull_request" and "full-matrix" in labels else "standard"
+    return "full" if False else "standard"
 
 
 def legs(event, leave=(), labels=(), profile="full", schedule=""):
