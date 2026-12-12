@@ -39,7 +39,7 @@
       build, a hard gate, handed to macos-perf by artifact) needs it, runs
       on macOS, and only where the macOS oracle leg runs; the outputs are
       declared; the trunk
-      push, the pull request, the nightly and the dispatch are there; cancel-in-progress
+      push, the pull request, the Sunday sweep and the dispatch are there; cancel-in-progress
       is for pull requests only and every other run has a group of its own
       run id; a red nightly, and only a red nightly, runs
       ci/nightly-red.sh with issues: write.
@@ -154,18 +154,18 @@ pr, night = plan("pull_request"), plan("schedule")
 if "ERROR" not in pr and "ERROR" not in night:
     left = {k: [l for l in v if l not in pr.get(k, [])] for k, v in matrices(night).items()}
     say(left == MOVED, "L2 what a pull request leaves is exactly the macOS port: %s" % json.dumps({k: hosts({k: v})[k] for k, v in left.items() if v}))
-    say(all(l in night[k] for k, v in matrices(pr).items() for l in v), "L2 every leg a pull request runs, the nightly runs too")
+    say(all(l in night[k] for k, v in matrices(pr).items() for l in v), "L2 every leg a pull request runs, the Sunday sweep runs too")
     say(any(l["os"] == M for l in pr["matrix_oracle"]), "L2 a pull request keeps a macOS leg: the oracle's (its pty goldens, wolf-lang#794)")
-    say(pr.get("macos_perf") is False and night.get("macos_perf") is True, "L2 ordinary pull requests omit advisory macos-perf; the nightly runs it")
+    say(pr.get("macos_perf") is False and night.get("macos_perf") is True, "L2 ordinary pull requests omit advisory macos-perf; the Sunday sweep runs it")
     fz = {e: plan(e).get("macos_fuzz") for e in ("pull_request", "push", "schedule", "workflow_dispatch")}
     say(fz == {"pull_request": False, "push": True, "schedule": True, "workflow_dispatch": True},
-        "L2 a pull request leaves macos-fuzz; a trunk push, the nightly and a dispatch run it (yew#100 came on a trunk push): %s" % fz)
+        "L2 a pull request leaves macos-fuzz; a trunk push, the Sunday sweep and a dispatch run it (yew#100 came on a trunk push): %s" % fz)
     every = [l for m in (plan(e) for e in ("pull_request", "push", "schedule", "workflow_dispatch")) for v in matrices(m).values() for l in v]
     say(all(any(l in v for v in BEFORE.values()) for l in every), "L2 every leg of every event is one of the legs before tl30")
 else:
     say(False, "L2 the planner ran (%s, %s)" % (pr, night))
 
-# --- L3 no leg left the nightly ----------------------------------------------------
+# --- L3 no leg left the Sunday sweep ----------------------------------------------------
 say(night == BEFORE, "L3 the Sunday sweep runs exactly the original full legs: %s" % json.dumps(hosts(BEFORE)))
 
 # --- L4 the wiring -----------------------------------------------------------------
@@ -257,7 +257,7 @@ say("    needs: legs\n" in fz and re.search(r"^    runs-on: ubuntu-24.04$", fz, 
     and "        if: matrix.family != 'port' && matrix.family != 'port-2'\n        run: tools/oracle --cc gcc --build-only\n" in fz,
     "L4 fuzz needs the legs and runs seven fuzzer families on ubuntu, C's drivers built for five")
 # Every macOS campaign is still a Linux fuzz step. The oracle campaigns now
-# live in macos-fuzz; the nightly port-only fuzzers and unit steps stay put.
+# live in macos-fuzz; the Sunday sweep port-only fuzzers and unit steps stay put.
 moved = [m.group(1) for j in ("port", "oracle") for m in re.finditer(
     r"^      - name: (.*)\n        if: \$\{\{ (?:.*) && runner.os != 'Linux' \}\}$", blocks[j], re.M)]
 moved += re.findall(r"^      - name: (fuzz_.*)$", blocks["macos-fuzz"], re.M)
@@ -289,7 +289,7 @@ say("    needs: legs\n" in mc and re.search(r"^    runs-on: macos-latest$", mc, 
     "L4 macos-cmdcomp needs the legs and builds the macOS oracle leg's perf_cmdcomp harness on macOS, where that leg runs, for macos-perf")
 say(re.search(r"^  push:\n    branches: \[trunk\]\n", wf, re.M) is not None and re.search(r"^  pull_request:\s*$", wf, re.M) is not None
     and re.search(r"^  schedule:\n(\s+#.*\n)*\s+- cron: ", wf, re.M) is not None and re.search(r"^  workflow_dispatch:\s*$", wf, re.M) is not None,
-    "L4 the trunk push, the pull request, the nightly and the dispatch are there")
+    "L4 the trunk push, the pull request, the Sunday sweep and the dispatch are there")
 say("  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n" in wf, "L4 cancel-in-progress for pull requests only")
 g = re.search(r"^concurrency:\n  group: (.*)$", wf, re.M)
 g = g.group(1).rstrip() if g else ""
@@ -300,7 +300,7 @@ say("    needs: [legs, port, unit, macos-unit, fuzz, checked-cases, oracle, orac
     and "      issues: write\n" in n and "        run: ci/nightly-red.sh\n" in n and "WORKFLOW: ${{ github.workflow }}" in n,
     "L4 a red nightly, and only a red nightly, runs ci/nightly-red.sh with issues: write")
 
-# --- L5 the nightly's issue ------------------------------------------------------
+# --- L5 the Sunday sweep's issue ------------------------------------------------------
 FAKE_GH = r"""#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_LOG"
 case "$1 $2" in
@@ -312,7 +312,7 @@ exit 0
 
 
 # L6 (yw13s): every job's cap is at least 30 % over the slowest time any
-# of its legs, shards or families took in five runs: the nightly
+# of its legs, shards or families took in five runs: the Sunday sweep
 # 42862922049 and the pull request runs 42921677875, 42922808966,
 # 42996095311 and 42996771451. A job cut at its cap counts its cut, a lower
 # bound. A family a split made counts the sum of its steps' slowest times
@@ -321,7 +321,7 @@ exit 0
 SLOWEST = {
     ("legs", None): 1,
     ("port", "ubuntu-24.04"): 66, ("port", "ubuntu-24.04-arm"): 57,
-    ("port", "macos-latest"): 219.8,  # the nightly 45048816590
+    ("port", "macos-latest"): 219.8,  # the Sunday sweep 45048816590
     ("unit", None): 124.1,            # shard 8/8 in 45076451516 and 45130155672
     ("macos-unit", None): 102,
     ("fuzz", "port"): 147.0,          # 45130155672; cut on 42996771451 at 120, its one long step 115.2

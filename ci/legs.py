@@ -96,8 +96,7 @@ KINDS = {
 
 
 def merge_leg(job, leg):
-    """Whether a pull request's run (and a trunk push's) runs this leg:
-    every leg but the macOS port, the nightly's."""
+    """The ordinary merge matrix excludes only the full sweep's Mac port."""
     return not (job == "port" and leg["os"] == "macos-latest")
 
 
