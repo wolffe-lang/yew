@@ -6,17 +6,17 @@
   L1  the legs by event: a pull request and a trunk push run `oracle` on
       every host and `port` on every host but macOS; an ordinary pull
       request omits macos-perf. A trunk push also runs `macos-fuzz`, which a pull request leaves; the
-      nightly and a dispatch run every leg and both macOS jobs; an event the
+      Sunday and a full dispatch run every leg and both macOS jobs; an event the
       planner does not know keeps its prior perf selection; no
       event is a usage error.
   L2  what the pull request leaves is exactly the macOS port, and the
-      nightly runs it; the pull request keeps a macOS leg (the oracle's: its
+      Sunday runs it; the pull request keeps a macOS leg (the oracle's: its
       pty goldens caught wolf-lang#794 on macOS); every leg of every event
       is one of the legs before tl30. A pull request leaves `macos-fuzz`
-      and a trunk push, the nightly and a dispatch run it: the one red only
+      and a trunk push, Sunday and a full dispatch run it: the one red only
       a macOS fuzz family caught (yew#100) came on a trunk push.
   L3  the hosts before tl30 (.github/workflows/ci.yml at trunk 9bd219c):
-      the nightly's legs are exactly those, so no leg left the nightly.
+      Sunday's legs are exactly those, so no leg left the full sweep.
   L4  the wiring of .github/workflows/ci.yml: `legs` is the first job and
       runs this file before ci/legs.py; `port` and `oracle` need it and
       take their hosts from it, read with a default, with no host list of
@@ -86,9 +86,12 @@ def say(ok, what):
 def clean_env(**more):
     # The runner's own GITHUB_* and any token in the caller's environment stay
     # out: only the L8 rows give the planner a commit, an API and a token.
-    drop = ("EVENT", "LABELS", "LEGS_TOKEN", "LEGS_API_TIMEOUT", "GH_TOKEN", "GITHUB_TOKEN", "GITHUB_SHA",
+    drop = ("EVENT", "LABELS", "PROFILE", "SCHEDULE", "LEGS_TOKEN", "LEGS_API_TIMEOUT", "GH_TOKEN", "GITHUB_TOKEN", "GITHUB_SHA",
             "GITHUB_REPOSITORY", "GITHUB_API_URL", "GITHUB_SERVER_URL", "GITHUB_STEP_SUMMARY")
     env = {k: v for k, v in os.environ.items() if k not in drop}
+    # The legacy full-sweep and API-lookup controls exercise Sunday. The
+    # separate profile suite covers weekdays and missing/foreign provenance.
+    env.update(SCHEDULE="37 9 * * 0", PROFILE="full")
     env.update(more)
     return env
 
@@ -163,7 +166,7 @@ else:
     say(False, "L2 the planner ran (%s, %s)" % (pr, night))
 
 # --- L3 no leg left the nightly ----------------------------------------------------
-say(night == BEFORE, "L3 the nightly runs exactly the legs every push ran before tl30 (9bd219c): %s" % json.dumps(hosts(BEFORE)))
+say(night == BEFORE, "L3 the Sunday sweep runs exactly the original full legs: %s" % json.dumps(hosts(BEFORE)))
 
 # --- L4 the wiring -----------------------------------------------------------------
 wf = open(WORKFLOW, encoding="utf-8").read()
