@@ -183,6 +183,33 @@ page if necessary. Up before entering the table still walks history.
 Down at the bottom still returns focus to the command line, keeping the
 last candidate.
 
+Tab completes short and `ed.` command names and the `macro` and `prof`
+action names. Convenience aliases such as `source` and `cursor-above` are
+offered once you type their start, so menus for other names are unchanged.
+`buf.open` completes file paths; `group.from_dir` and `gnew` complete
+directories; `gadd` completes existing group labels. Named marks, macro
+registers and replayable library macros also have their own completion
+domains. Git commands that take a path complete workspace-relative paths,
+not paths outside the workspace.
+`:set NAME VALUE` completes that setting's boolean or enum values rather
+than values belonging to other settings. Theme names come from the selected
+runtime and your themes directory. `shadow.providers` completes `index`,
+`lsp` and `ai` inside one quoted value, preserving their order and omitting
+names already present. Syntax names, split directions, selection-kind words
+and line-number styles also complete from the prompt.
+
+The named `shell.run`, `shell.run_bg`, `shell.read`, `shell.filter` and
+`shell.term_run` commands complete inside their single command-string
+argument too. The prompt decodes its own quoting first, then completes the
+shell word with shell quoting. Accepted insertions remain one quoted prompt
+argument, with the caret inside it for the next shell word; existing suffix
+text is retained. This does not execute the command during completion or
+change the commands' execution rules.
+
+`:!yew FILE` completes file paths and opens the file in this editor.
+Absolute paths and `../` paths may leave the workspace: those files remain
+editable and save normally, but do not become entries in the FUSS tree.
+
 ## Syntax themes
 
 `theme` defaults to `"auto"`: it selects `quiver-16` for the active sixteen-colour
