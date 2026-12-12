@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""ci/legs.py — the hosts each job of .github/workflows/ci.yml runs for an
-event (tl30, the macOS cap; tl28's plan job, cut to yew's two jobs).
+"""Select CI hosts from the event, labels and explicit schedule/dispatch profile.
 
     ci/legs.py [--event E] [--github-output FILE] [--json]
 
@@ -11,35 +10,18 @@ workflow's `legs` job passes it in. Prints `matrix_port=` and
 (appended) and to standard output; with --json, one JSON object. The
 reason goes to standard error. Exit 0; 2 on a usage error.
 
-THE LEGS. A leg is one entry of a job's matrix: one host.
+SCHEDULE AND PROFILES. Monday through Saturday select the nightly profile:
+all Linux jobs, including the aarch64 refusal sentinel, and no hosted Mac
+jobs. Sunday selects the full profile. The exact SCHEDULE expression from
+the event decides this; delayed delivery does not change coverage. Unknown
+schedule expressions refuse. Dispatch PROFILE is full by default, or nightly.
 
-  every leg     the nightly `schedule` and a `workflow_dispatch`: `port`
-                and `oracle` on linux x86-64, macOS arm64 and linux
-                aarch64 (where `port` asserts that no tier builds yet,
-                wolf-lang#614, and `oracle` runs C yew alone).
-  the merge's   a pull request and a push to trunk (any other event): the
-                same but the macOS `port`. The org has five macOS slots for
-                every repository, busy 55% of the time after the Team plan
-                (tl29). In yew's runs with a macOS job the macOS `oracle`
-                caught a red no linux leg did (the terminal not restored
-                after a fault on macOS: wolf-lang#794, yw01 and yw03) and
-                stays; the macOS `port` (both tiers, `wolf test` checked and
-                native, the fuzzers) caught nothing a linux leg did not and
-                held a slot for 12 to 15 minutes on every push, so it runs
-                every night (ci/tl30.md). The `oracle` job builds the port on
-                macOS too (release tier), so a pull request still proves it
-                builds there. Since yw14 the macOS unit lanes are the
-                `macos-unit` job's eight shards, which run wherever this
-                plan gives `port` its macOS leg.
-  macos-fuzz    a push to trunk, the nightly and a dispatch: the four
-                macOS fuzz families against C (about an hour of a slot
-                each). A pull request leaves them: the one red only a macOS
-                fuzz family caught (yew#100) came on a trunk push, and a
-                pull request's Linux `fuzz` job runs the same campaigns.
-
-  macos-perf    the nightly, dispatch, trunk push, and pull requests carrying
-                the full-matrix label. Other pull requests omit only these
-                advisory measurements; the macOS oracle and hard build stay.
+A full-matrix pull request restores every Mac leg: port, eight unit shards,
+four fuzz families, oracle, hard command-completion harness build and two
+advisory performance families. An ordinary pull request keeps the Mac
+oracle and hard harness build but leaves the other Mac jobs. All Linux
+jobs remain selected on every event. Push selection and reuse below are
+unchanged. PLAN describes the actual profile in the log and step summary.
 
 THE TRUNK PUSH'S macOS JOBS. Merges are fast-forwards, so a push to trunk
 runs the commit its pull request's run has just passed. On a `push` the
@@ -84,8 +66,9 @@ ORACLE = [
     {"os": "ubuntu-24.04-arm", "ccs": "--cc clang --cc gcc", "port": False},
 ]
 MATRIX = {"port": PORT, "oracle": ORACLE}
-EVERY_LEG_EVENTS = ("schedule", "workflow_dispatch")
-FUZZ_EVENTS = ("push",)  # with EVERY_LEG_EVENTS: the events macos-fuzz runs on
+WEEKDAY_SCHEDULE = "37 9 * * 1-6"
+SUNDAY_SCHEDULE = "37 9 * * 0"
+FUZZ_EVENTS = ("push",)
 MAC = "macos-latest"
 
 # The trunk push's lookup.
@@ -118,22 +101,39 @@ def merge_leg(job, leg):
     return not (job == "port" and leg["os"] == "macos-latest")
 
 
-def legs(event, leave=(), labels=()):
-    """-> ({output name: value}, the reason). `leave`: the macOS kinds a
-    trunk push leaves (macos_leave)."""
-    if event in EVERY_LEG_EVENTS:
+def selected_profile(event, labels=(), profile="full", schedule=""):
+    """Use event provenance, never the delivery date, for scheduled selection."""
+    if event == "schedule":
+        if schedule == WEEKDAY_SCHEDULE:
+            return "nightly"
+        if schedule == SUNDAY_SCHEDULE:
+            return "full"
+        raise ValueError("unknown scheduled expression")
+    if event == "workflow_dispatch":
+        if profile not in ("full", "nightly"):
+            raise ValueError("profile must be full or nightly")
+        return profile
+    return "full" if event == "pull_request" and "full-matrix" in labels else "standard"
+
+
+def legs(event, leave=(), labels=(), profile="full", schedule=""):
+    """Return matrices and their reason; only pushes may reuse green kinds."""
+    selected = selected_profile(event, labels, profile, schedule)
+    if selected == "full":
         out = {"matrix_" + j: list(v) for j, v in MATRIX.items()}
         out.update(macos_fuzz=True, macos_perf=True)
-        return out, "%s: every leg" % event
+        return out, "%s: full profile, every leg" % event
+    if selected == "nightly":
+        out = {"matrix_" + j: [l for l in v if l["os"] != MAC] for j, v in MATRIX.items()}
+        out.update(macos_fuzz=False, macos_perf=False)
+        return out, "%s: nightly profile, every Linux leg, no hosted macOS" % event
     out = {"matrix_" + j: [l for l in v if merge_leg(j, l)] for j, v in MATRIX.items()}
     if "oracle-macos" in leave:
         out["matrix_oracle"] = [l for l in out["matrix_oracle"] if l["os"] != MAC]
-    perf_selected = event != "pull_request" or "full-matrix" in labels
+    perf_selected = event != "pull_request"
     out.update(macos_fuzz=event in FUZZ_EVENTS and "macos-fuzz" not in leave,
                macos_perf=perf_selected and "macos-perf" not in leave)
-    why = "%s: the merge's legs (the macOS port is the nightly's)" % (event or "no event")
-    if event not in FUZZ_EVENTS:
-        why += "; macos-fuzz is a trunk push's, the nightly's and a dispatch's"
+    why = "%s: ordinary merge selection" % (event or "no event")
     if leave:
         why += ", less the macOS kinds green at this commit: " + ", ".join(sorted(leave))
     return out, why
@@ -295,8 +295,34 @@ def main():
                     f.write("### The trunk push's macOS jobs\n\n" + "".join("- %s\n" % l for l in lines) + "\n")
             except OSError as e:
                 say("the step summary could not be written (%s)" % e)
-    out, why = legs(a.event, set(leave), os.environ.get("LABELS", "").split(","))
+    labels = os.environ.get("LABELS", "").split(",")
+    profile = os.environ.get("PROFILE") or "full"
+    schedule = os.environ.get("SCHEDULE", "")
+    try:
+        selected = selected_profile(a.event, labels, profile, schedule)
+        out, why = legs(a.event, set(leave), labels, profile, schedule)
+    except ValueError as e:
+        print("legs: " + str(e), file=sys.stderr)
+        return 2
     say(why)
+    mac_port = any(l["os"] == MAC for l in out["matrix_port"])
+    mac_oracle = any(l["os"] == MAC for l in out["matrix_oracle"])
+    mac = "all" if mac_port and mac_oracle and out["macos_fuzz"] and out["macos_perf"] else (
+        "partial" if mac_port or mac_oracle or out["macos_fuzz"] or out["macos_perf"] else "none")
+    summary_line = ("PLAN event=%s profile=%s label_full_matrix=%s macos=%s "
+                    "schedule=%s unit_shards=8 checked_shards=16 fuzz_families=7 "
+                    "macos_unit_shards=%d macos_fuzz_families=%d macos_perf_families=%d macos_cmdcomp=%s") % (
+        a.event, selected, str("full-matrix" in labels).lower(), mac, json.dumps(schedule),
+        8 if mac_port else 0, 4 if out["macos_fuzz"] else 0, 2 if out["macos_perf"] else 0,
+        str(mac_oracle).lower())
+    print(summary_line, file=sys.stderr)
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        try:
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+                f.write("### Selected CI profile\n\n```text\n" + summary_line + "\n```\n")
+        except OSError as e:
+            say("the step summary could not be written (%s)" % e)
+
     if a.json:
         print(json.dumps(out))
         return
@@ -308,4 +334,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
