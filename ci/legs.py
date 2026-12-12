@@ -125,6 +125,7 @@ def legs(event, leave=(), labels=(), profile="full", schedule=""):
     if selected == "nightly":
         out = {"matrix_" + j: [l for l in v if l["os"] != MAC] for j, v in MATRIX.items()}
         out.update(macos_fuzz=False, macos_perf=False)
+        out["matrix_port"].append(PORT[1])
         return out, "%s: nightly profile, every Linux leg, no hosted macOS" % event
     out = {"matrix_" + j: [l for l in v if merge_leg(j, l)] for j, v in MATRIX.items()}
     if "oracle-macos" in leave:
