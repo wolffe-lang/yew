@@ -162,6 +162,15 @@ chosen ref. The `legs` log and summary name the actual profile and selected
 macOS work. Rehearsal results are not evidence that absent macOS jobs ran.
 Trunk pushes retain their conservative same-tree evidence checks.
 
+The `ci` workflow runs at most ten jobs at once per run. Regular pull
+requests keep their usual coverage, including the advisory macOS perf jobs
+when labeled `full-matrix`. For a deliberate regression, open a draft
+`Plant for #N (do not merge)` against the PR branch in this repository.
+Name the test job in the plant branch, for example `change-plant-unit` or
+`change-plant-checked-cases--1` for just the first checked-cases shard.
+A missing or unknown target fails planning instead of running the full
+workflow. Pull requests against the default branch do not use plant selection.
+
 CI reports the largest explicit wolf build's peak RSS, its native-tier
 maximum, the runner's total memory and the remaining nominal margin in each
 compiler job's log and summary. These are compiler-memory observations,
