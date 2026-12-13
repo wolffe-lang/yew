@@ -9,7 +9,9 @@ workflow's `legs` job passes it in. Prints `matrix_port=` and
 `matrix_oracle=` (each a JSON list for `include:`), `macos_fuzz=` and
 `macos_perf=` (true or false: whether those jobs run), to --github-output
 (appended) and to standard output; with --json, one JSON object. The
-reason goes to standard error. Exit 0; 2 on a usage error.
+reason goes to standard error. `suites` lists the admitted jobs; `exclude`
+selects an exact matrix cell for a plant (empty on any merge run).
+Exit 0; 2 on a usage error or invalid plant declaration.
 
 THE LEGS. A leg is one entry of a job's matrix: one host.
 
@@ -61,7 +63,13 @@ macOS artifact, so where it runs the oracle's macOS leg runs too. Each
 kind's verdict, and the run a skip relied on, goes to standard error and
 to the step summary.
 
-ci/legs-test.py is this file's proof and runs first in the same job.
+PLANTS. A same-repo draft PR based on a non-default branch and titled
+`Plant for #N (do not merge)` declares a suite in its head ref:
+`<prefix>-plant-<job>[--<cell>]`, with an optional `-<8 hex>` rebase suffix.
+The planner checks this declaration before any test matrix is expanded.
+A real PR, a push, the nightly and a dispatch keep their usual selection.
+
+ci/legs-test.py and ci/fanout-test.py run first in the same job.
 """
 import argparse
 import json
@@ -87,6 +95,18 @@ MATRIX = {"port": PORT, "oracle": ORACLE}
 EVERY_LEG_EVENTS = ("schedule", "workflow_dispatch")
 FUZZ_EVENTS = ("push",)  # with EVERY_LEG_EVENTS: the events macos-fuzz runs on
 MAC = "macos-latest"
+
+# Static workflow axes. Keep these in sync with the workflow: fanout-test.py
+# runs every cell through the planner and the actual matrix declaration.
+AXES = {
+    "unit": ("shard", range(1, 9)),
+    "macos-unit": ("shard", range(1, 9)),
+    "fuzz": ("family", ("port", "port-2", *("against-c-%d" % i for i in range(1, 6)))),
+    "checked-cases": ("shard", range(1, 17)),
+    "macos-fuzz": ("family", tuple("against-c-%d" % i for i in range(1, 5))),
+    "macos-perf": ("family", ("editor", "components")),
+}
+PLANT_JOBS = set(MATRIX) | set(AXES) | {"legs", "oracle-cmdcomp", "macos-cmdcomp"}
 
 # The trunk push's lookup.
 WORKFLOW = ".github/workflows/ci.yml"
@@ -137,6 +157,68 @@ def legs(event, leave=(), labels=()):
     if leave:
         why += ", less the macOS kinds green at this commit: " + ", ".join(sorted(leave))
     return out, why
+
+
+def ordinary_suites(out):
+    """The job admission conditions for non-plants, including push reuse."""
+    port = {leg["os"] for leg in out["matrix_port"]}
+    oracle = {leg["os"] for leg in out["matrix_oracle"]}
+    suites = ["port", "unit", "fuzz", "checked-cases", "oracle"]
+    if MAC in port:
+        suites.append("macos-unit")
+    if "ubuntu-24.04" in oracle:
+        suites.append("oracle-cmdcomp")
+    if MAC in oracle:
+        suites.append("macos-cmdcomp")
+    if out["macos_fuzz"]:
+        suites.append("macos-fuzz")
+    if out["macos_perf"]:
+        suites.append("macos-perf")
+    return suites
+
+
+def plant_target(event, env):
+    """Use the GitHub event, not a file in the PR, to scope plant selection."""
+    if event != "pull_request" or not env.get("GITHUB_EVENT_PATH"):
+        return None
+    with open(env["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
+        data = json.load(f)
+    pr, repo = data.get("pull_request", {}), data.get("repository", {})
+    head, base = pr.get("head", {}), pr.get("base", {})
+    name, default = repo.get("full_name"), repo.get("default_branch")
+    base_ref = base.get("ref")
+    if not (pr.get("draft") is True and re.fullmatch(r"Plant for #[1-9][0-9]* \(do not merge\)", pr.get("title") or "")
+            and name and (head.get("repo") or {}).get("full_name") == name
+            and (base.get("repo") or {}).get("full_name") == name
+            and default and base_ref and base_ref not in (default, "trunk")):
+        return None
+    ref = head.get("ref") or ""
+    match = re.fullmatch(r"[a-zA-Z0-9_/-]+-plant-(.*)", ref)
+    if not match or not match[1]:
+        raise ValueError("plant branch must name its suite: <prefix>-plant-<job>[--<cell>]")
+    job, sep, cell = re.sub(r"-[0-9a-f]{8}$", "", match[1]).partition("--")
+    if job not in PLANT_JOBS or (sep and not cell):
+        raise ValueError("plant branch must name a known suite and, optionally, one cell")
+    return job, cell if sep else None
+
+
+def plant_legs(job, cell):
+    """One suite (optionally one cell). macOS perf needs its two producers."""
+    out = {"matrix_port": [], "matrix_oracle": [], "macos_fuzz": job == "macos-fuzz",
+           "macos_perf": job == "macos-perf", "suites": [] if job == "legs" else [job], "exclude": []}
+    if job in MATRIX:
+        out["matrix_" + job] = [leg for leg in MATRIX[job] if cell is None or leg["os"] == cell]
+        if not out["matrix_" + job]:
+            raise ValueError(f"plant {job}: no host {cell!r}")
+    elif cell is not None:
+        if job not in AXES or cell not in map(str, AXES[job][1]):
+            raise ValueError(f"plant {job}: no cell {cell!r}")
+        axis, values = AXES[job]
+        out["exclude"] = [{axis: value} for value in values if str(value) != cell]
+    if job == "macos-perf":
+        out["matrix_oracle"] = [leg for leg in ORACLE if leg["os"] == MAC]
+        out["suites"] += ["oracle", "macos-cmdcomp"]
+    return out, "plant: " + job + (" / " + cell if cell is not None else "")
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -295,7 +377,16 @@ def main():
                     f.write("### The trunk push's macOS jobs\n\n" + "".join("- %s\n" % l for l in lines) + "\n")
             except OSError as e:
                 say("the step summary could not be written (%s)" % e)
-    out, why = legs(a.event, set(leave), os.environ.get("LABELS", "").split(","))
+    try:
+        target = plant_target(a.event, os.environ)
+        if target is None:
+            out, why = legs(a.event, set(leave), os.environ.get("LABELS", "").split(","))
+            out.update(suites=ordinary_suites(out), exclude=[])
+        else:
+            out, why = plant_legs(*target)
+    except (OSError, ValueError) as e:
+        say(str(e))
+        sys.exit(2)
     say(why)
     if a.json:
         print(json.dumps(out))
