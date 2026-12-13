@@ -237,7 +237,7 @@ def run(binary, out, name):
                 args=('--theme', theme), env={'YEW_COLORS': 'truecolor'})
     try:
         deadline = time.monotonic() + 8
-        while UI['DOCUMENT'].encode() not in s.raw and time.monotonic() < deadline:
+        while b'plain_word' not in s.raw and time.monotonic() < deadline:
             s.pump(.1)
         if loading:
             themed(s.frame('loaded'), theme)
