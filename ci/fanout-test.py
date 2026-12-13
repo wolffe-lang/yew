@@ -207,6 +207,21 @@ def refusal_cases():
     return 'no output for missing, malformed or unknown targets'
 
 
+def cap_control(blocks):
+    uncapped = dict(blocks)
+    job = 'checked-cases'
+    original = uncapped[job]
+    uncapped[job] = re.sub(r'^      max-parallel: .*$', '      max-parallel: 16', original, count=1, flags=re.M)
+    assert uncapped[job] != original, 'could not plant the cap control'
+    cells = leaves(uncapped, plan(label='full-matrix'))
+    try:
+        bounded(uncapped, cells, 10)
+    except AssertionError as e:
+        assert 'concurrent runners exceeds 10' in str(e), e
+        return str(e)
+    raise AssertionError('an effectively uncapped checked-cases matrix was accepted')
+
+
 def main():
     text = WORKFLOW.read_text()
     blocks = jobs(text)
@@ -219,6 +234,7 @@ def main():
         ('fanout-dispatch-leaves', lambda: event_case(blocks, 'workflow_dispatch', ALL, data=payload())),
         ('fanout-plant-single-suite', lambda: plant_cases(blocks)),
         ('fanout-plant-invalid', refusal_cases),
+        ('fanout-uncapped-control-refused', lambda: cap_control(blocks)),
     ]
     for name, data in [('ready', payload(draft=False)), ('default-target', payload(base='trunk')),
                        ('fork', payload(fork=True)), ('ordinary-title', payload(title='An actual change'))]:
