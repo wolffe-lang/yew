@@ -63,7 +63,7 @@ def dependencies(block):
 def wiring(blocks):
     assert set(blocks) == set(ALL) | {'nightly-red'}, 'workflow jobs changed'
     lg = blocks['legs']
-    assert lg.index('ci/fanout-test.py') < lg.index('ci/legs.py --github-output'), 'tests must run before planning'
+    assert 'ci/fanout-test.py' in lg and lg.index('ci/fanout-test.py') < lg.index('ci/legs.py --github-output'), 'tests must run before planning'
     for output in ('suites', 'exclude'):
         assert f'      {output}: ${{{{ steps.legs.outputs.{output} }}}}\n' in lg, f'missing output {output}'
     for job in ALL.keys() - {'legs'}:
@@ -173,7 +173,7 @@ def plan(event='pull_request', data=None, label='', code=0):
         return {key: json.loads(raw) for key, raw in (line.split('=', 1) for line in child.stdout.splitlines())}
 
 
-def event_case(blocks, name, event, expected, *, label='', data=None, cap=10):
+def event_case(blocks, event, expected, *, label='', data=None, cap=10):
     selected = plan(event, data, label)
     actual = leaves(blocks, selected, night_red=(event == 'schedule'))
     count = validate_leaves(actual, expected)
@@ -195,7 +195,7 @@ def plant_cases(blocks):
             result = plan(data=payload(branch='test-plant-' + target), label='full-matrix')
             validate_leaves(leaves(blocks, result), want)
     for suffix in ('test-plant-checked-cases--16-ab12cd34', 'test-plant-checked-cases--16'):
-        event_case(blocks, suffix, 'pull_request', {'legs': [None], 'checked-cases': [16]}, data=payload(branch=suffix), cap=1)
+        event_case(blocks, 'pull_request', {'legs': [None], 'checked-cases': [16]}, data=payload(branch=suffix), cap=1)
     return 'all suites and cells; a checked-case plant is 2 runnable jobs, 1 at a time'
 
 
@@ -212,17 +212,17 @@ def main():
     blocks = jobs(text)
     checks = [
         ('fanout-workflow-wiring', lambda: wiring(blocks)),
-        ('fanout-ordinary-pr-leaves', lambda: event_case(blocks, 'ordinary', 'pull_request', PR)),
-        ('fanout-full-pr-leaves', lambda: event_case(blocks, 'full', 'pull_request', FULL, label='full-matrix')),
-        ('fanout-trunk-leaves', lambda: event_case(blocks, 'push', 'push', PUSH)),
-        ('fanout-nightly-leaves', lambda: event_case(blocks, 'night', 'schedule', dict(ALL, **{'nightly-red': [None]}))),
-        ('fanout-dispatch-leaves', lambda: event_case(blocks, 'dispatch', 'workflow_dispatch', ALL, data=payload())),
+        ('fanout-ordinary-pr-leaves', lambda: event_case(blocks, 'pull_request', PR)),
+        ('fanout-full-pr-leaves', lambda: event_case(blocks, 'pull_request', FULL, label='full-matrix')),
+        ('fanout-trunk-leaves', lambda: event_case(blocks, 'push', PUSH)),
+        ('fanout-nightly-leaves', lambda: event_case(blocks, 'schedule', dict(ALL, **{'nightly-red': [None]}))),
+        ('fanout-dispatch-leaves', lambda: event_case(blocks, 'workflow_dispatch', ALL, data=payload())),
         ('fanout-plant-single-suite', lambda: plant_cases(blocks)),
         ('fanout-plant-invalid', refusal_cases),
     ]
     for name, data in [('ready', payload(draft=False)), ('default-target', payload(base='trunk')),
                        ('fork', payload(fork=True)), ('ordinary-title', payload(title='An actual change'))]:
-        checks.append((f'fanout-not-plant-{name}', lambda data=data: event_case(blocks, 'real', 'pull_request', FULL,
+        checks.append((f'fanout-not-plant-{name}', lambda data=data: event_case(blocks, 'pull_request', FULL,
                                                                                data=data, label='full-matrix')))
     return 0 if all([check(name, test) for name, test in checks]) else 1
 
