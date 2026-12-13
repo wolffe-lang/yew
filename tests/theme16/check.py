@@ -53,8 +53,8 @@ def unliteral(text):
 def check_assets(blob_path):
     receipt = json.loads((HERE / 'runtime-assets.json').read_text())
     unchanged = receipt['unchanged']
-    # Additive port assets: the sixteen-colour theme and yew's own completion spec.
-    expected = set(unchanged) | {'init.fl', 'themes/quiver-16.fl', 'completions/yew.fl'}
+    added = receipt['added_themes']
+    expected = set(unchanged) | set(added) | {'init.fl', 'themes/quiver-16.fl', 'completions/yew.fl'}
     blob = blob_path.read_text()
     constants = dict(re.findall(r'const (RUNTIME_FILE_[0-9]+): str = """\n(.*?)"""', blob, re.S))
     arms = re.findall(r'"([^"]+)" => \(true, (RUNTIME_FILE_[0-9]+)\)', blob)
@@ -68,8 +68,12 @@ def check_assets(blob_path):
         assert unliteral(constants[constant]) == source, 'embedded payload drift: ' + relative
         if relative in unchanged:
             assert sha(source) == unchanged[relative], 'old asset changed: ' + relative
+        elif relative in added:
+            assert sha(source) == added[relative], 'bundled palette changed: ' + relative
         elif relative == 'init.fl':
-            assert sha(source) == receipt['auto_init_sha256'], 'unapproved init default delta'
+            chord = b'bind("L", "t h", "ed.theme.pick")\n'
+            assert source.count(chord) == 1, 'missing or duplicated theme picker chord'
+            assert sha(source.replace(chord, b'', 1)) == receipt['auto_init_sha256'], 'unapproved init delta'
     print('PASS theme16-runtime-keys-both-directions (' + str(len(expected)) + ')')
     print('PASS theme16-old-assets-unchanged (' + str(len(unchanged)) + ')')
 
