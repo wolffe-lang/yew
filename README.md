@@ -215,7 +215,9 @@ last candidate.
 Tab completes short and `ed.` command names and the `macro` and `prof`
 action names. Convenience aliases such as `source` and `cursor-above` are
 offered once you type their start, so menus for other names are unchanged.
-`buf.open` completes file paths; `group.from_dir` and `gnew` complete
+`buf.open` completes file paths and names of open file buffers. An open
+buffer in another directory inserts its path, not just its name.
+`group.from_dir` and `gnew` complete
 directories; `gadd` completes existing group labels. Named marks, macro
 registers and replayable library macros also have their own completion
 domains. Git commands that take a path complete workspace-relative paths,
