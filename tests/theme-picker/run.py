@@ -207,7 +207,8 @@ def completion_row(s):
     s.send(b':theme quiver-li\t')
     rows = s.frame('completed')[1]
     assert has(rows, ':theme quiver-light'), 'theme name did not complete'
-    s.send(ENTER)
+    s.send(ENTER)  # Accept the explicitly selected completion menu row.
+    s.send(ENTER)  # Now run the command.
     frame = s.frame('set')
     themed(frame, LIGHT)
     assert has(frame[1], 'theme: quiver-light'), 'completed theme was not set'
@@ -251,7 +252,7 @@ def run(binary, out, name):
     rows = 5 if name == 'theme-picker-small-height' else 24
     cols = 23 if name == 'theme-picker-small-width' else 80
     s = Session(binary, out / name, 'xterm-256color', rows, cols,
-                args=('--theme', theme), env={'YEW_COLORS': 'truecolor'})
+                clean=False, args=('--theme', theme), env={'YEW_COLORS': 'truecolor'})
     try:
         deadline = time.monotonic() + 8
         while b'colour witness' not in s.raw and time.monotonic() < deadline:
