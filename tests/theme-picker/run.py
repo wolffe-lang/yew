@@ -47,11 +47,13 @@ def has(rows, text):
     return any(text in line for line in rows)
 
 
-def themed(frame, name):
+def themed(frame, name, background=None):
     vt, rows = frame
     document = UI['DOCUMENT'] if len(rows[0]) >= 30 else "if true"
     x, y = find(rows, document)
     want_bg, want_kw = COLORS[name]
+    if background is not None:
+        want_bg = background
     # The cursor occupies the first comment line, away from these cells.
     for i in range(len(document)):
         fg, bg, _ = vt.cells[y, x + i][1]
@@ -67,18 +69,18 @@ def open_picker(s, chord=True):
     return frame
 
 
-def preview(s):
+def preview(s, background=None):
     open_picker(s)
     s.send(DOWN)
     frame = s.frame('preview')
     assert has(frame[1], TITLE), 'preview closed the picker'
-    themed(frame, LIGHT)
+    themed(frame, LIGHT, background)
 
 
-def applied(s, name=LIGHT, label='applied'):
+def applied(s, name=LIGHT, label='applied', background=None):
     frame = s.frame(label)
     assert not has(frame[1], TITLE), 'picker did not close'
-    themed(frame, name)
+    themed(frame, name, background)
     assert has(frame[1], f'theme: {name} (this session)'), 'no session apply message'
 
 
@@ -109,6 +111,11 @@ def move_row(s):
     frame = s.frame('back')
     assert has(frame[1], TITLE), 'moving back closed the picker'
     themed(frame, DARK)
+    s.send(b'gruvbox-light')
+    frame = s.frame('filter')
+    assert has(frame[1], TITLE) and has(frame[1], '1/11'), 'filter did not narrow the themes'
+    # The held dark row is gone; the display and preview agree on the new selection.
+    themed(frame, 'gruvbox-light')
 
 
 def escape_row(s):
@@ -187,11 +194,13 @@ def truncated_row(s):
 
 def staged_row(s):
     path = user_themes(s) / 'quiver-light.fl'
-    path.write_bytes((ROOT / 'runtime/themes/quiver-light.fl').read_bytes())
-    preview(s)
+    original = (ROOT / 'runtime/themes/quiver-light.fl').read_text()
+    path.write_text(original.replace('bg: "#ffffff"', 'bg: "#e9effb"'))
+    custom = rgb('e9effb')
+    preview(s, background=custom)
     path.write_text('invalid =\n')
     s.send(ENTER)
-    applied(s)
+    applied(s, background=custom)
 
 
 def completion_row(s):
@@ -247,13 +256,19 @@ def run(binary, out, name):
         deadline = time.monotonic() + 8
         while b'colour witness' not in s.raw and time.monotonic() < deadline:
             s.pump(.1)
+            assert b'internal error' not in s.raw, 'editor failed during startup'
         if loading:
             themed(s.frame('loaded'), theme)
         else:
             themed(s.frame('startup'), DARK)
             CASES[name](s)
     finally:
-        assert s.quit() == 0, 'editor did not exit cleanly'
+        already_failed = sys.exc_info()[0] is not None
+        try:
+            assert s.quit() == 0, 'editor did not exit cleanly'
+        except (AssertionError, OSError, RuntimeError):
+            if not already_failed:
+                raise
 
 
 def main():
