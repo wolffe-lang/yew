@@ -269,6 +269,9 @@ def run(binary, out, name):
         except (AssertionError, OSError, RuntimeError):
             if not already_failed:
                 raise
+        finally:
+            # Keep the wire/cells and editor log, not a full native binary per row.
+            (s.cwd / 'bin/yew').unlink()
 
 
 def main():
