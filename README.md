@@ -299,13 +299,24 @@ monochrome styles and other UI roles remain unchanged; the global RGB
 quantizer is unchanged. The sample in `tests/theme16/sample.lu` emits 27 Wolf
 classes; the remaining registered styles belong to other grammars or surfaces.
 
-Choose a fixed theme in `init.fl` with `set({ theme: "quiver-dark" })`,
-`"quiver-light"`, `"quiver-16"`, or a custom name. `yew --theme NAME FILE`
-still takes precedence over `YEW_THEME`; both override configuration.
-`$XDG_CONFIG_HOME/yew/themes/NAME.fl` still overrides the bundled theme.
+In Line mode, press `t h` (or run `:ed.theme.pick`) to list themes from the
+runtime and your configuration. Move through the list to preview each theme.
+Enter, Space or a click applies it for the current session; Escape restores
+the original. Use `:theme NAME` to select by name, with Tab completion, or
+`:ed.theme.toggle` to switch between the last dark and light themes.
+
+Bundled themes: `quiver-16`, `quiver-dark`, `quiver-light`, `catppuccin-latte`,
+`catppuccin-mocha`, `dracula`, `gruvbox-dark`, `gruvbox-light`, `nord`,
+`solarized-dark`, and `solarized-light`.
+
+Choose a fixed theme in `init.fl` with `set({ theme: "quiver-dark" })` or
+another name. `yew --theme NAME FILE` takes precedence over `YEW_THEME`;
+both override configuration. `$XDG_CONFIG_HOME/yew/themes/NAME.fl` overrides
+the bundled theme of the same name.
 Setting a theme explicitly reloads its source; an unchanged probe result does
 not. The separate `theme_auto` background dark/light policy is unchanged.
-The full `tools/editing-row` run also gates the PTY theme matrix in hosted CI.
+The full `tools/editing-row` run checks the theme picker, every bundled theme,
+and the sixteen-colour matrix through a PTY.
 
 ## Selection display
 
