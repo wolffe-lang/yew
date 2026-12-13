@@ -258,6 +258,7 @@ def run(binary, out, name):
         while b'colour witness' not in s.raw and time.monotonic() < deadline:
             s.pump(.1)
             assert b'internal error' not in s.raw, 'editor failed during startup'
+        s.pump(.2)  # Drain the rest of the initial frame after the first fixture text.
         if loading:
             themed(s.frame('loaded'), theme)
         else:
