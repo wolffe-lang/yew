@@ -87,7 +87,7 @@ def clean_env(**more):
     # The runner's own GITHUB_* and any token in the caller's environment stay
     # out: only the L8 rows give the planner a commit, an API and a token.
     drop = ("EVENT", "LABELS", "PROFILE", "SCHEDULE", "LEGS_TOKEN", "LEGS_API_TIMEOUT", "GH_TOKEN", "GITHUB_TOKEN", "GITHUB_SHA",
-            "GITHUB_REPOSITORY", "GITHUB_API_URL", "GITHUB_SERVER_URL", "GITHUB_STEP_SUMMARY")
+            "GITHUB_REPOSITORY", "GITHUB_API_URL", "GITHUB_SERVER_URL", "GITHUB_STEP_SUMMARY", "GITHUB_EVENT_PATH")
     env = {k: v for k, v in os.environ.items() if k not in drop}
     # The legacy full-sweep and API-lookup controls exercise Sunday. The
     # separate profile suite covers weekdays and missing/foreign provenance.
@@ -96,12 +96,18 @@ def clean_env(**more):
     return env
 
 
+def host_plan(raw):
+    # These rows predate suite admission. fanout-test.py checks all outputs
+    # together with the workflow, including the new suite and cell outputs.
+    return {k: v for k, v in json.loads(raw).items() if k not in ("suites", "exclude")}
+
+
 def plan(event=None):
     args = [sys.executable, PLAN, "--json"] + (["--event", event] if event else [])
     r = subprocess.run(args, capture_output=True, text=True, env=clean_env())
     if r.returncode != 0:
         return {"ERROR": r.returncode}
-    return json.loads(r.stdout)
+    return host_plan(r.stdout)
 
 
 # The hosts before #21: .github/workflows/ci.yml at trunk 9bd219c.
@@ -195,9 +201,6 @@ say("        id: tree\n" in lg and TREE_NAME in lg
 say(lg.count("github.token") == 1 and wf.count("LEGS_TOKEN") == 1
     and re.search(r"^        id: legs\n        env:\n(          .*\n)*          LEGS_TOKEN: \$\{\{ github\.token \}\}\n", lg, re.M) is not None,
     "L4 the plan's step, and no other, is given the workflow's token")
-say("    if: ${{ needs.legs.outputs.macos_fuzz == 'true' }}\n" in blocks["macos-fuzz"]
-    and "    if: ${{ needs.legs.outputs.macos_perf == 'true' }}\n" in blocks["macos-perf"],
-    "L4 macos-fuzz and macos-perf run where the plan says")
 # The names the lookup matches are the ones this workflow gives its macOS jobs.
 cmdcomp_name = re.search(r"^    name: (.*)$", blocks.get("macos-cmdcomp", ""), re.M)
 rendered = [cmdcomp_name.group(1)] if cmdcomp_name else []
@@ -239,7 +242,6 @@ say("    needs: legs\n" in un and re.search(r"^    runs-on: ubuntu-24.04$", un, 
 # longest eight-way shard at about 78 minutes).
 mu = blocks.get("macos-unit", "")
 say("    needs: legs\n" in mu and re.search(r"^    runs-on: macos-latest$", mu, re.M) is not None
-    and "    if: ${{ contains(needs.legs.outputs.matrix_port, 'macos-latest') }}\n" in mu
     and "        shard: [1, 2, 3, 4, 5, 6, 7, 8]\n" in mu and "run: tools/check-test --shard ${{ matrix.shard }}/8\n" in mu
     and "run: tools/check-test --native --shard ${{ matrix.shard }}/8\n" in mu
     and "    timeout-minutes: 180\n" in mu
@@ -277,16 +279,14 @@ fl = "run: tools/build-fakelsp --cc gcc\n"
 say(fl in cc and cc.index(fl) < cc.index("run: python3 -I tools/check-test-cases --shard"),
     "L4 checked-cases builds C's fake language server before its cases run")
 oc = blocks["oracle-cmdcomp"]
-say("    needs: legs\n" in oc and re.search(r"^    runs-on: ubuntu-24.04$", oc, re.M) is not None
-    and "    if: ${{ contains(needs.legs.outputs.matrix_oracle, 'ubuntu-24.04') }}\n" in oc
+say("    needs: [legs, port]\n" in oc and re.search(r"^    runs-on: ubuntu-24.04$", oc, re.M) is not None
     and "          tools/run-perf-cmdcomp --build-only\n" in oc and "          PERF_PREBUILT=1 tools/run-perf-cmdcomp --trials 100\n" in oc,
-    "L4 oracle-cmdcomp needs the legs and runs the linux oracle leg's perf_cmdcomp rows on ubuntu, where that leg runs")
+    "L4 oracle-cmdcomp needs the legs and waits for port; it runs the linux oracle leg's perf_cmdcomp rows on ubuntu, where that leg runs")
 mc = blocks.get("macos-cmdcomp", "")
-say("    needs: legs\n" in mc and re.search(r"^    runs-on: macos-latest$", mc, re.M) is not None
-    and "    if: ${{ contains(needs.legs.outputs.matrix_oracle, 'macos-latest') }}\n" in mc
+say("    needs: [legs, port]\n" in mc and re.search(r"^    runs-on: macos-latest$", mc, re.M) is not None
     and "          tools/run-perf-cmdcomp --build-only\n" in mc and "PERF_PREBUILT" not in mc
     and "tools/run-perf-cmdcomp" not in blocks["oracle"] and "    needs: [legs, oracle, macos-cmdcomp]\n" in blocks["macos-perf"],
-    "L4 macos-cmdcomp needs the legs and builds the macOS oracle leg's perf_cmdcomp harness on macOS, where that leg runs, for macos-perf")
+    "L4 macos-cmdcomp needs the legs and waits for port; it builds the macOS oracle leg's perf_cmdcomp harness on macOS, where that leg runs, for macos-perf")
 say(re.search(r"^  push:\n    branches: \[trunk\]\n", wf, re.M) is not None and re.search(r"^  pull_request:\s*$", wf, re.M) is not None
     and re.search(r"^  schedule:\n(\s+#.*\n)*\s+- cron: ", wf, re.M) is not None and re.search(r"^  workflow_dispatch:\s*$", wf, re.M) is not None,
     "L4 the trunk push, the pull request, the Sunday sweep and the dispatch are there")
@@ -597,7 +597,7 @@ def push_plan(api, event="push", sha=None, token=TOKEN, timeout=None, summary=No
     got = {"ERROR": r.returncode}
     if r.returncode == 0:
         try:
-            got = json.loads(r.stdout)
+            got = host_plan(r.stdout)
         except ValueError:
             got = {"ERROR": "not JSON: %r" % r.stdout[:80]}
     return got, r.stderr
