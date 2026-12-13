@@ -94,10 +94,10 @@ pub const SAVE_STRATEGY_INPLACE: int = 2
 /// `YewSaveCheck`: no on-disk check.
 pub const SAVE_CHECK_OFF: int = 0
 
-/// Identity, size and mtime.
+/// Identity, size and mtime, with a bounded check for same-stamp rewrites.
 pub const SAVE_CHECK_MTIME: int = 1
 
-/// The bytes, when the metadata moved.
+/// Also accept metadata changes when the bytes are unchanged.
 pub const SAVE_CHECK_CONTENT: int = 2
 
 /// `YEW_SAVE_CHECK_DISK_MAX_DEFAULT`: 8 MiB.
@@ -117,6 +117,19 @@ const FILE_NORMAL_MAX: int = 268435456
 const FILE_MAX: int = 2147483648
 
 const BINARY_SCAN_MAX: int = 8192
+
+// Check same-stamp rewrites without reading an unbounded file on idle.
+const DISK_EXACT_MAX: int = 1048576
+
+pub const DISK_SAME: int = 0
+
+pub const DISK_MODIFIED: int = 1
+
+pub const DISK_MISSING: int = 2
+
+pub const DISK_NOT_REGULAR: int = 3
+
+pub const DISK_IO: int = 4
 
 /// What a load learned and a save keeps (`FileMeta`, `file.h:17-44`); C's
 /// `NULL` realpath is `has_realpath` false.
@@ -579,7 +592,8 @@ fn meta_accept_stat(mut meta: FileMeta, st: Stat) {
 }
 
 fn same_file_state(a: Stat, b: Stat) -> bool {
-    a.dev == b.dev &&
+    a.kind == b.kind &&
+        a.dev == b.dev &&
         a.ino == b.ino &&
         a.size == b.size &&
         a.mtime_s == b.mtime_s &&
@@ -743,12 +757,23 @@ fn read_matches(fd: int, want: List[byte], lo: int, hi: int) -> (bool, bool) {
 }
 
 // `content_matches_disk`, `file.c:551-605`: answers (matches, io_error).
-fn content_matches_disk(meta: FileMeta, tb: TextBuf, path: str, before: Stat) -> (bool, bool) {
+fn content_matches_disk(meta: FileMeta, tb: TextBuf, path: str, before: Stat, follow: bool) -> (
+    bool,
+    bool,
+) {
     if !meta.disk_snapshot_valid {
         return (false, false)
     }
-    let fd = fs_open_mode(path, 16) else {
+    // A race with a FIFO must not block the editor. Check the open handle
+    // before reading it. A save has already resolved the destination and
+    // must not follow a newly introduced final symlink there.
+    let fd = fs_open_mode(path, if follow then 5 else 5 + 16) else {
         return (false, true)
+    }
+    let opened = fd_stat(fd)
+    if !opened.ok || !same_file_state(before, opened) {
+        fs_close(fd) else {}
+        return (false, !opened.ok)
     }
     var ok = true
     var io_error = false
@@ -761,11 +786,25 @@ fn content_matches_disk(meta: FileMeta, tb: TextBuf, path: str, before: Stat) ->
         ok = m
         io_error = e
     }
-    if ok {
-        let want = textsnap_bytes(tb, meta.disk_snapshot)
-        let (m, e) = read_matches(fd, want, 0, want.len)
-        ok = m
-        io_error = io_error || e
+    var it = textiter_new()
+    if ok && textsnap_iter(mut it, tb, meta.disk_snapshot, 0 as ByteOff) {
+        loop {
+            let c = textiter_chunk(it, tb)
+            if !c.ok {
+                ok = false
+                break
+            }
+            let (m, e) = if c.src == STORE_ORIG {
+                read_matches(fd, tb.orig.bytes, c.at, c.at + c.len)
+            } else {
+                read_matches(fd, tb.add.bytes, c.at, c.at + c.len)
+            }
+            ok = m
+            io_error = e
+            if !ok || !textiter_advance(mut it, tb) {
+                break
+            }
+        }
     }
     if ok {
         let extra = fs_read_chunk(fd, 1) else |e| match e {
@@ -790,7 +829,36 @@ fn content_matches_disk(meta: FileMeta, tb: TextBuf, path: str, before: Stat) ->
         io_error = true
         ok = false
     }
+    if ok {
+        let named = path_stat(path)
+        ok = named.ok && same_file_state(before, named)
+        io_error = !named.ok && !named.missing
+    }
     (ok, io_error)
+}
+
+/// Compare the named file with the loaded/saved baseline, never with the
+/// possibly edited buffer. No stamp is accepted by this check.
+pub fn file_disk_change(meta: FileMeta, tb: TextBuf, path: str) -> int {
+    let st = path_stat(path)
+    if !st.ok {
+        if st.missing {
+            return if meta.exists then DISK_MISSING else DISK_SAME
+        }
+        return DISK_IO
+    }
+    if st.kind != KIND_FILE {
+        return DISK_NOT_REGULAR
+    }
+    if !stat_matches_meta(st, meta) {
+        return DISK_MODIFIED
+    }
+    if st.size <= DISK_EXACT_MAX && meta.disk_snapshot_valid {
+        let (matches, io_error) = content_matches_disk(meta, tb, path, st, true)
+        if io_error { return DISK_IO }
+        if !matches { return DISK_MODIFIED }
+    }
+    DISK_SAME
 }
 
 // `destination_matches`, `file.c:607-651`: answers (error, accepted,
@@ -806,12 +874,7 @@ fn destination_matches(meta: FileMeta, tb: TextBuf, path: str, opts: SaveOpts) -
         if st.kind != KIND_FILE || st.size < 0 {
             return (SAVE_CHANGED_ON_DISK, accepted, false)
         }
-        let metadata_matches = meta.exists &&
-            st.dev == meta.dev &&
-            st.ino == meta.ino &&
-            st.size == meta.size_on_disk &&
-            st.mtime_s == meta.mtime_s &&
-            st.mtime_ns == meta.mtime_ns
+        let metadata_matches = stat_matches_meta(st, meta)
         if !metadata_matches && opts.check_disk == SAVE_CHECK_MTIME {
             return (SAVE_CHANGED_ON_DISK, accepted, false)
         }
@@ -822,7 +885,19 @@ fn destination_matches(meta: FileMeta, tb: TextBuf, path: str, opts: SaveOpts) -
                 )
                 return (SAVE_CHANGED_ON_DISK, accepted, false)
             }
-            let (m, io_error) = content_matches_disk(meta, tb, path, st)
+        }
+        let exact_max = if opts.check_disk == SAVE_CHECK_CONTENT {
+            opts.check_disk_max
+        } else {
+            DISK_EXACT_MAX
+        }
+        let content_check = if metadata_matches {
+            opts.check_disk != SAVE_CHECK_OFF && st.size <= exact_max && meta.disk_snapshot_valid
+        } else {
+            opts.check_disk == SAVE_CHECK_CONTENT
+        }
+        if content_check {
+            let (m, io_error) = content_matches_disk(meta, tb, path, st, false)
             if !m {
                 return (if io_error then SAVE_IO else SAVE_CHANGED_ON_DISK, accepted, false)
             }
