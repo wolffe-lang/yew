@@ -165,6 +165,21 @@ memory-share policy off while baselines accumulate. Each job retains its
 `build-memory-<job>-<matrix>` artifact. An incomplete observation never claims
 a certified safe margin; a lost runner cannot produce its final summary.
 
+## Files changed outside yew
+
+Yew checks the focused file when you switch to it and about once a second
+while the editor is idle. It reloads a clean buffer in place and reports
+`reloaded from disk`. With unsaved edits, yew warns and leaves them alone.
+Keep editing to retain your work, or use `:reload!` to discard it and read
+from disk. `:reload` reads from disk only if the buffer is clean. If the
+file was deleted or replaced by a directory, yew keeps the buffer and
+reports what happened. Saving still checks the disk before overwriting it.
+
+The check uses file identity, size, and modification time. For files up to
+1 MiB it also compares the saved bytes when those fields match, so an
+in-place rewrite on a filesystem with coarse timestamps is still detected.
+Larger files rely on metadata alone.
+
 ## Runtime and completion
 
 `YEW_RUNTIME_DIR` explicitly selects a runtime directory. Otherwise the
