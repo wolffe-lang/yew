@@ -117,7 +117,8 @@ def validate(text):
         assert re.search(r"^    timeout-minutes: (\d+)$", block, re.M) and job_cap(block) >= 120
         assert "      fail-fast: false\n" in block
         assert len(re.findall(r"^        family:", block, re.M)) == 1
-        assert "include:" not in block and "exclude:" not in block
+        assert "include:" not in block
+        assert "        exclude: ${{ fromJSON(needs.legs.outputs.exclude || '[]') }}\n" in block
     # yw13s: 310. The linux leg took 231 minutes in the nightly 42862922049
     # (270 left 17 %); macOS 198. Since the syntax engine the legs took 244.1
     # (45075029709) and 255.6 (45129915974): 318 and 333, under GitHub's
