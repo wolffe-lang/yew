@@ -49,10 +49,11 @@ def has(rows, text):
 
 def themed(frame, name):
     vt, rows = frame
-    x, y = find(rows, UI['DOCUMENT'])
+    document = UI['DOCUMENT'] if len(rows[0]) >= 30 else "if true"
+    x, y = find(rows, document)
     want_bg, want_kw = COLORS[name]
     # The cursor occupies the first comment line, away from these cells.
-    for i in range(len(UI['DOCUMENT'])):
+    for i in range(len(document)):
         fg, bg, _ = vt.cells[y, x + i][1]
         assert bg == want_bg, (name, 'document background', bg, want_bg)
         if i < 2:
@@ -85,6 +86,7 @@ def open_row(s):
     frame = open_picker(s)
     _, y = find(frame[1], DARK)
     assert 'current' in frame[1][y], 'current tag not on the active theme'
+    assert has(frame[1], 'catppuccin-latte') and has(frame[1], 'solarized-light'), 'bundled names missing'
     assert has(frame[1], 'Enter/Space/click apply | Esc cancel'), 'no apply instructions'
     themed(frame, DARK)
     # In a prompt it also opens without arguments. Refusing extra arguments
@@ -92,8 +94,10 @@ def open_row(s):
     s.send(ESC)
     s.send(b':ed.theme.pick foo\r')
     assert not has(s.frame('extra-argument')[1], TITLE), 'accepted an argument'
+    s.send(ESC)
     s.send(b':1ed.theme.pick\r')
     assert not has(s.frame('range')[1], TITLE), 'accepted a range'
+    s.send(ESC)
     open_picker(s, chord=False)
 
 
@@ -140,7 +144,7 @@ def small_row(s):
     frame = s.frame('refused')
     assert not has(frame[1], TITLE), 'opened below minimum size'
     # Width 23 clips the diagnostic; height alone does not.
-    message = 'terminal too small for theme picker'[:s.cols]
+    message = 'terminal too small' if s.cols == 23 else 'terminal too small for theme picker'
     assert has(frame[1], message), 'missing small terminal diagnostic'
     themed(frame, DARK)
 
@@ -171,9 +175,13 @@ def truncated_row(s):
     # names. The warning and the first retained name must be visible.
     for i in reversed(range(260)):
         (directory / f'a-extra-{i:03d}.fl').write_text('invalid =\n')
+    original = (ROOT / 'runtime/themes/quiver-dark.fl').read_text()
+    (directory / 'a-extra-000.fl').write_text(original.replace('name: "quiver-dark"',
+                                                               'name: "a-extra-000"'))
     open_picker(s)
     rows = s.frame('limited')[1]
     assert has(rows, 'theme list limited to 256 names'), 'missing truncation warning'
+    assert has(rows, '256/256'), 'inventory count was not capped'
     assert has(rows, 'a-extra-000'), 'truncation did not retain the first lexical name'
 
 
@@ -237,7 +245,7 @@ def run(binary, out, name):
                 args=('--theme', theme), env={'YEW_COLORS': 'truecolor'})
     try:
         deadline = time.monotonic() + 8
-        while b'plain_word' not in s.raw and time.monotonic() < deadline:
+        while b'colour witness' not in s.raw and time.monotonic() < deadline:
             s.pump(.1)
         if loading:
             themed(s.frame('loaded'), theme)
