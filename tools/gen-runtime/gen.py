@@ -19,6 +19,14 @@ import os
 FILES = ["init.fl", "themes/quiver-dark.fl", "themes/quiver-light.fl", "themes/quiver-16.fl"]
 
 
+def additional_themes(root):
+    """Embed all bundled palettes without renumbering the original files."""
+    d = f"{root}/runtime/themes"
+    return sorted("themes/" + n for n in os.listdir(d)
+                  if n.endswith(".fl") and not n.startswith(".")
+                  and "themes/" + n not in FILES)
+
+
 def completions(root):
     """The completion specs (yw04, Sprint 57.24): every `*.fl` of
     runtime/completions/, in name order."""
@@ -64,7 +72,7 @@ def main():
         f.write("//! repository's verified `runtime/`; do not edit this copy.\n")
         f.write("//! `tools/check-runtime` regenerates it and diffs.\n\n")
         names = []
-        for i, rel in enumerate(FILES + completions(root) + syntax(root)):
+        for i, rel in enumerate(FILES + completions(root) + syntax(root) + additional_themes(root)):
             text = open(f"{root}/runtime/{rel}", encoding="utf-8").read()
             name = f"RUNTIME_FILE_{i}"
             names.append((rel, name))
