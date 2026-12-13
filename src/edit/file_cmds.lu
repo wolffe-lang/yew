@@ -341,6 +341,69 @@ pub fn fc_buf_close(mut ed: Ed, cx: CmdCtx) -> int {
     CMD_OK
 }
 
+// Replace the bytes only after a successful load. Keep the buffer's identity
+// (including all its views) and start undo at the new disk baseline.
+fn fc_reload_buffer(mut ed: Ed, d: int) -> int {
+    var (status, tb, meta) = text.file_load(ed.bufs[d].path)
+    if status != text.LOAD_OK {
+        return status
+    }
+    lsp_buffer_close(mut ed, d)
+    ed_syn_detach(mut ed, d)
+    if ed.bufs[d].ec.has_jrnl {
+        // Explicit reload (or undo back to clean) no longer needs replay.
+        let _ = text.journal_discard(mut ed.journals, mut ed.bufs[d].ec.jrnl)
+        ed.bufs[d].ec.has_jrnl = false
+    }
+    let len = text.textbuf_len(tb)
+    let old_len = text.textbuf_len(ed.bufs[d].ec.tb)
+    if len < old_len {
+        text.marks_adjust(
+            mut ed.bufs[d].ec.marks,
+            text.JOURNAL_DEL,
+            len as text.ByteOff,
+            old_len - len,
+        )
+    }
+    // Offset caches keyed by generation must not mistake a fresh tree for
+    // the old text just because both loads started with the same generation.
+    tb.gen = ed.bufs[d].ec.tb.gen + 1
+    text.filemeta_dispose(mut ed.bufs[d].ec.meta, mut ed.bufs[d].ec.tb)
+    text.textbuf_free(mut ed.bufs[d].ec.tb)
+    ed.bufs[d].ec.tb = tb
+    ed.bufs[d].ec.meta = meta
+    ed.bufs[d].ec.has_meta = true
+    ed.bufs[d].ec.has_marks = true
+    ed.bufs[d].ec.undo = text.undo_new(ed.bufs[d].ec.tb)
+    ed.bufs[d].ec.has_undo = true
+    text.undo_mark_saved(mut ed.bufs[d].ec.undo, ed.bufs[d].ec.tb)
+    ed.bufs[d].ec.changes = text.changelist_new()
+    ed.bufs[d].pairs = pairstate_new()
+    ed.bufs[d].resident = true
+    ed_syn_bind(mut ed, d)
+    lsp_buffer_open(ed, d)
+    for w in 0..ed.wins.len {
+        if ed.wins[w].id != 0 && ed.wins[w].buf == d {
+            text.cset_normalize(ed.bufs[d].ec.tb, mut ed.wins[w].cs)
+            for i in 0..ed.wins[w].cs.selstacks.len {
+                ed.wins[w].cs.selstacks[i] = text.selstack_empty()
+            }
+            ed.wins[w].h = hstate_new()
+            ed.wins[w].wrap_goal_valid = false
+            overlay_invalidate(mut ed.wins[w].overlay)
+            vp_invalidate(mut ed.wins[w])
+            vp_clamp(mut ed.wins[w], ed.bufs[d].ec.tb)
+        }
+    }
+    ed.overlay_primary_valid = false
+    ed.layout_dirty = true
+    ed.full_damage = true
+    ed.footer_dirty = true
+    git_invalidate(mut ed)
+    state_mark_dirty(mut ed)
+    text.LOAD_OK
+}
+
 /// `ed.file.reload` (`file_cmds.c:347-366`).
 pub fn fc_reload(mut ed: Ed, cx: CmdCtx) -> int {
     let d = ed_doc(ed)
@@ -348,21 +411,22 @@ pub fn fc_reload(mut ed: Ed, cx: CmdCtx) -> int {
         ed_msg(mut ed, MSG_ERROR, "buffer has no file name")
         return CMD_ERR_STATE
     }
+    if ed.bufs[d].recovery_pending || fl_txn_enlisted(ed, ed.bufs[d].id) {
+        ed_msg(mut ed, MSG_ERROR, "cannot reload during recovery or an edit transaction")
+        return CMD_ERR_STATE
+    }
+    ed_insert_barrier(mut ed)
     if buf_dirty(ed.bufs[d]) && !cx.bang {
         ed_msg(mut ed, MSG_ERROR, "buffer has unsaved changes (use :reload!)")
         return CMD_ERR_STATE
     }
-    let (status, tb, meta) = text.file_load(ed.bufs[d].path)
+    let status = fc_reload_buffer(mut ed, d)
     if status != text.LOAD_OK {
+        ed_msg(mut ed, MSG_ERROR, "could not reload from disk")
         return CMD_ERR_IO
     }
-    let path = ed.bufs[d].path
-    var b = buffer_around(mut ed, take tb, meta, path, true)
-    b.tabwidth = ed.opts.tabwidth
-    (mut ed.bufs).push(b)
-    let fresh = ed.bufs.len - 1
-    ed_show_buffer(mut ed, fresh)
-    ed_hook_buffer(mut ed, fl.FL_EV_BUF_OPEN, fresh)
+    ed_msg(mut ed, MSG_INFO, "reloaded from disk")
+    ed_hook_buffer(mut ed, fl.FL_EV_BUF_OPEN, d)
     CMD_OK
 }
 
