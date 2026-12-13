@@ -148,6 +148,15 @@ Builds and tests run on linux x86-64 and macOS arm64; on linux aarch64
 wolf builds no tier at the pin (wolf-lang#614) and CI asserts the refusal
 by name, as pelt does. The oracle builds everywhere.
 
+The `ci` workflow runs at most ten jobs at once per run. Regular pull
+requests keep their usual coverage, including the advisory macOS perf jobs
+when labeled `full-matrix`. For a deliberate regression, open a draft
+`Plant for #N (do not merge)` against the PR branch in this repository.
+Name the test job in the plant branch, for example `change-plant-unit` or
+`change-plant-checked-cases--1` for just the first checked-cases shard.
+A missing or unknown target fails planning instead of running the full
+workflow. Pull requests against the default branch do not use plant selection.
+
 CI reports the largest explicit wolf build's peak RSS, its native-tier
 maximum, the runner's total memory and the remaining nominal margin in each
 compiler job's log and summary. These are compiler-memory observations,
