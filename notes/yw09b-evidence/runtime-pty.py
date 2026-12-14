@@ -34,7 +34,7 @@ runtime = root / "runtime"
 if runtime.exists(): shutil.rmtree(runtime)
 shutil.copytree(a.runtime, runtime)
 with (runtime / "init.fl").open("a") as out:
-    out.write('\nbind("L", "t h", "ed.theme.pick")\nbind("L", "Z", "ed.quit_force")\n')
+    out.write('\nbind("L", "t z", "ed.future_picker")\nbind("L", "Z", "ed.quit_force")\n')
 if a.fixture_only: sys.exit(0)
 file = root / "work/proof.txt"
 file.write_bytes(b"first\nsecond\n")
@@ -119,7 +119,7 @@ try:
             assert b"unknown command" not in plain, "runtime_prefix_skew: mismatched runtime was executed"
             assert log.read_text().count("is not this build's") == 1, "runtime_prefix_warn_once: warning repeated on reload"
         else:
-            assert b"unknown command 'ed.theme.pick'" in plain, "refused command not named"
+            assert b"unknown command 'ed.future_picker'" in plain, "refused command not named"
             assert b"init.fl:" in plain, "refused file/line not named"
         assert exited and os.waitstatus_to_exitcode(status) == 0, f"{row}: quit binding did not answer"
         assert moved, f"{row}: motion, Insert and save did not answer"
