@@ -94,9 +94,9 @@ past 250 ms and `syn!` when it degrades; `ed.syn.status` and `ed.syn.set`
 work. There is no on-disk definition cache (`yew syn cache` refuses by name)
 and no structural block provider yet.
 Each campaign's reachable PTY goldens are gated by name against C yew's,
-those drawn in syntax colours included; the few coloured cases that need an
-unported feature (the sign column, the structural block provider, the
-definition cache, the theme commands) are recorded by name. Every path
+those drawn in syntax colours included. CI records the theme-switch repaint
+case and the cases that need the sign column, structural block provider or
+on-disk definition cache without gating on them. Every path
 not yet ported hard-errors naming its sagitta document and the port lane
 that lands it. The map of every sagitta
 directory and design document to a part of the port, and of every wolf gap the port has
