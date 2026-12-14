@@ -22,7 +22,7 @@ WORKLOAD = {
     # The port's two macOS fuzz steps moved unchanged to macos-port-fuzz.
     # The two perf_cmdcomp jobs fetch C yew's tree through fetch_git, which
     # tries a transport failure again; the fetch is otherwise the same.
-    'port': 'f583e601b53d03f3e3afd7b07ae0ce6eb765faf89a45f5df71ea4b61e7976c00',
+    'port': '07c95c21e4c36afb39d1eca6378e5385116ff19e20d3021e97e497b373c114b3',
     'unit': '64f495041bda714e834fcc4a52dc6e80af091a30ba733903dbb9cbe0382782b0',
     'macos-unit': 'bdb302d2a0be4f1bf3413df1f2fc80d14940747804c667dbc137cb6532279bea',
     'macos-port-fuzz': '454de068fc489d1b6ef351172533b4d1ad0edef30a070ab16afb69cf0975b017',
