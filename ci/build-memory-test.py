@@ -332,7 +332,7 @@ def no_build_families(work):
 WORKFLOWS = {
     # ci.yml with the trunk push lookup: the legs job reads runs, names its tree and hands its
     # The macOS harness build moved unchanged to its own job.
-    ".github/workflows/ci.yml": "806e9f15a0298c900e1706da72ec000b0fef215aac2dc25bb7e87e07665b35c3",
+    ".github/workflows/ci.yml": "e92bfc5d547629a3b67390be346fd806a13984652760cb487d3a30368cd1dd15",
     ".github/workflows/toyvm.yml": "dd36e8c9db62dfe80a252f6a064524b528762d0a48646984fbca54a7d70dd89f",
     ".github/workflows/float-hosts.yml": "8cf81c1fa1b90dd0b994ab270e4f3d5f6d279955219ed09aae7ef6aab34f9efb",
 }
