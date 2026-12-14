@@ -334,7 +334,7 @@ WORKFLOWS = {
     # smoke job (which has no memory report), trunk grouping, the port's
     # two macOS fuzz steps in macos-port-fuzz with its memory report, and
     # the perf_cmdcomp jobs' C tree fetched through fetch_git.
-    ".github/workflows/ci.yml": "8741f0905169f3c839602a4f98ded3bed559727740fe6f7bdf3816d5c0464fb2",
+    ".github/workflows/ci.yml": "b88e3458a75f31672899bff2109f5a0b563fa68dfa8bb3bd647050ce887d0f5a",
     ".github/workflows/toyvm.yml": "dd36e8c9db62dfe80a252f6a064524b528762d0a48646984fbca54a7d70dd89f",
     ".github/workflows/float-hosts.yml": "8cf81c1fa1b90dd0b994ab270e4f3d5f6d279955219ed09aae7ef6aab34f9efb",
 }
