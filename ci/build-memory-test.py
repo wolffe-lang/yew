@@ -334,7 +334,7 @@ WORKFLOWS = {
     # The macOS harness build moved unchanged to its own job.
     ".github/workflows/ci.yml": "5129cf39c505cfb7c21278d4643a109ca358b5960da60dbf27e8d15359bb976f",
     ".github/workflows/toyvm.yml": "dd36e8c9db62dfe80a252f6a064524b528762d0a48646984fbca54a7d70dd89f",
-    ".github/workflows/float-hosts.yml": "73ee4db9283aedc1c4c782dbbd1320a5f29305e1fb612410be013278c4347373",
+    ".github/workflows/float-hosts.yml": "8cf81c1fa1b90dd0b994ab270e4f3d5f6d279955219ed09aae7ef6aab34f9efb",
 }
 JOBS = {"port", "unit", "macos-unit", "fuzz", "checked-cases", "oracle", "oracle-cmdcomp", "macos-cmdcomp", "macos-fuzz", "macos-perf"}
 
@@ -364,12 +364,35 @@ def workflow_workload(text):
     return hashlib.sha256("\n".join(kept).encode()).hexdigest()
 
 
+# Labels that kept float-hosts' macOS leg queued with no runner until it was
+# cancelled, in every run from 2026-12-06 (47588724968) to 2026-12-14
+# (49093755939): the float comparison never ran on them.
+NO_RUNNER = {"macos-14"}
+
+
+def float_hosts_controls(text):
+    """Every float-hosts host has a hosted runner, and the comparison reads the
+    artifact directory each matrix host uploads (float-oracle-<os>)."""
+    import re
+    hosts = re.search(r"^        os: \[([^\]]+)\]$", text, re.M)
+    assert hosts, "float-hosts-runner-labels: no matrix os list"
+    names = [name.strip() for name in hosts[1].split(",")]
+    stale = sorted(NO_RUNNER & set(names))
+    assert not stale, "float-hosts-runner-labels: no hosted runner for " + ", ".join(stale)
+    compare = text[text.index("host-compare.py target/"):].splitlines()[0]
+    for name in names:
+        assert f"target/float-hosts/float-oracle-{name} " in compare, \
+            "float-hosts-artifact-names: the comparison does not read float-oracle-" + name
+    print("PASS float-hosts-runner-labels")
+
+
 def workflow_controls():
     import re
     for path, digest in WORKFLOWS.items():
         text = (ROOT / path).read_text()
         assert workflow_workload(text) == digest, "build-memory-workload-preserved " + path
         if path.endswith("float-hosts.yml"):
+            float_hosts_controls(text)
             continue
         assert "  YEW_BUILD_MEMORY_ENFORCE: '0'" in text, "share gate must remain OFF"
         jobs = re.split(r"^  ([a-z][a-z0-9-]*):\n", text, flags=re.M)
