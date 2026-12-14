@@ -56,7 +56,7 @@ wire = bytearray()
 def drain(seconds):
     until = time.monotonic() + seconds
     while time.monotonic() < until:
-        if not select.select([fd], [], [], min(0.1, until-time.monotonic()))[0]: continue
+        if not select.select([fd], [], [], max(0.0, min(0.1, until-time.monotonic())))[0]: continue
         try:
             data = os.read(fd, 65536)
         except OSError as e:

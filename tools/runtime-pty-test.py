@@ -36,15 +36,42 @@ while True:
 '''
 
 
+# Runs the row under a clock that passes drain()'s deadline after its loop test
+# and before select computes the timeout, once, in the first short drain of
+# the quit wait: the race a slow host hits. The jump shifts every later
+# reading by the same second, so the row's other deadlines keep their spans.
+LATE_CLOCK = '''
+import linecache, runpy, sys, time as real
+late = type(sys)("time")
+late.__dict__.update({k: v for k, v in vars(real).items() if not k.startswith("__")})
+state = {"offset": 0.0, "jumped": False}
+def monotonic():
+    frame = sys._getframe(1)
+    if (not state["jumped"] and frame.f_code.co_name == "drain"
+            and frame.f_locals.get("seconds", 1.0) <= 0.01
+            and "select.select" in linecache.getline(frame.f_code.co_filename, frame.f_lineno)):
+        state["jumped"] = True
+        state["offset"] += 1.0
+    return real.monotonic() + state["offset"]
+late.monotonic = monotonic
+sys.modules["time"] = late
+script = sys.argv[1]
+sys.argv = sys.argv[1:]
+runpy.run_path(script, run_name="__main__")
+print(f"deadline_passed_before_select={state['jumped']}", flush=True)
+'''
+
+
 class RuntimePtyTest(unittest.TestCase):
-    def run_fixture(self, exit_code):
+    def run_fixture(self, exit_code, late_clock=False):
         (ROOT / "target").mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="runtime-pty-", dir=ROOT / "target") as tmp:
             root = Path(tmp)
             fake = root / "fake-editor"
             fake.write_text(FAKE.format(python=sys.executable, exit_code=exit_code))
             fake.chmod(0o700)
-            return subprocess.run([sys.executable, "-I", str(ROOT / "notes/yw09b-evidence/runtime-pty.py"),
+            launcher = [sys.executable, "-I"] + (["-c", LATE_CLOCK] if late_clock else [])
+            return subprocess.run(launcher + [str(ROOT / "notes/yw09b-evidence/runtime-pty.py"),
                                    "--yew", str(fake), "--runtime", str(ROOT / "runtime"),
                                    "--root", str(root / "row"), "--prefix"],
                                   capture_output=True, text=True, timeout=20,
@@ -62,6 +89,12 @@ class RuntimePtyTest(unittest.TestCase):
         self.assertIn("FINAL_FRAME: quitting", result.stdout)
         self.assertIn("wire_bytes=", result.stdout)
         self.assertIn("quit binding did not answer", result.stderr)
+
+    def test_deadline_passed_before_select_is_not_an_error(self):
+        result = self.run_fixture(0, late_clock=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("deadline_passed_before_select=True", result.stdout)
+        self.assertIn("runtime_prefix_warn_once: ok", result.stdout)
 
 
 if __name__ == "__main__":
