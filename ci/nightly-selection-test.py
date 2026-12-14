@@ -144,18 +144,18 @@ def validate(text):
         and "LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}" in lg
         and "run: python3 -I ci/nightly-selection-test.py" in lg
         and lg.index("ci/nightly-selection-test.py") < lg.index('run: python3 ci/legs.py --github-output "$GITHUB_OUTPUT"')
-        and "types: [opened, synchronize, reopened, labeled, unlabeled]" in text
+        and "types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]" in text
         and re.search(r"workflow_dispatch:\n    inputs:\n      profile:\n(?: {8}[^\n]*\n)*?        default: full\n", text)
         and "        options: [full, nightly]" in text)
     # Static fan-out coverage supplements actual planner outputs: no Mac
     # unit shard/fuzz family may disappear behind a passing full selector.
     checks["nightly-full-fanout-preserved"] = (
         "shard: [1, 2, 3, 4, 5, 6, 7, 8]" in block(text, "macos-unit")
-        and "contains(needs.legs.outputs.matrix_port, 'macos-latest')" in block(text, "macos-unit")
+        and "contains(fromJSON(needs.legs.outputs.suites || '[]'), 'macos-unit')" in block(text, "macos-unit")
         and "family: [against-c-1, against-c-2, against-c-3, against-c-4]" in block(text, "macos-fuzz")
-        and "needs.legs.outputs.macos_fuzz == 'true'" in block(text, "macos-fuzz")
+        and "contains(fromJSON(needs.legs.outputs.suites || '[]'), 'macos-fuzz')" in block(text, "macos-fuzz")
         and "family: [editor, components]" in block(text, "macos-perf")
-        and "needs.legs.outputs.macos_perf == 'true'" in block(text, "macos-perf")
+        and "contains(fromJSON(needs.legs.outputs.suites || '[]'), 'macos-perf')" in block(text, "macos-perf")
         and "shard: [1, 2, 3, 4, 5, 6, 7, 8]" in block(text, "unit")
         and "shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]" in block(text, "checked-cases")
         and "family: [port, port-2, against-c-1, against-c-2, against-c-3, against-c-4, against-c-5]" in block(text, "fuzz"))
