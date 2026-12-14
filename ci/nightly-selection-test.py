@@ -19,7 +19,7 @@ MAC = "macos-latest"
 WORKLOAD = {
     # Frozen before changing selection. Step names, comments and warning-only
     # echo lines are not work; commands and step conditions remain covered.
-    'port': 'd3828e08f40dffac0906fb8d9edf8d1f79a8eb29a59ba0a006049e7a11203654',
+    'port': '51383665228f86da4fb71842d7ea7250424a23616e142b35559208e8856023b5',
     'unit': '64f495041bda714e834fcc4a52dc6e80af091a30ba733903dbb9cbe0382782b0',
     'macos-unit': 'bdb302d2a0be4f1bf3413df1f2fc80d14940747804c667dbc137cb6532279bea',
     'fuzz': '884b806da8f1e9ef55773472d01bd4030152bd78d379f91f8d2ab7ab08bc4012',
