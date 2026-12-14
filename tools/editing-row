@@ -4,8 +4,9 @@
 Usage: python3 -I tools/editing-row YEW [--case NAME]... [--term TERM]
 Every case owns a scratch workspace, HOME/XDG/TMPDIR and log, sets
 SHELL=/bin/sh, types real terminal bytes, saves, quits through :q!, and
-compares the saved bytes. X witnesses the insertion caret. No signals,
-owner state or external shell sessions. Artifacts stay in target/editing-row.
+compares the saved bytes. X witnesses the insertion caret. No owner state or external shell sessions.
+Only torture-live in its Linux container supplies --fault-shim: this adds
+disk-save-enospc and arms the pinned shim in its own child with SIGUSR2. Artifacts stay in target/editing-row.
 Legacy CSI/SS3 keys and kitty CSI-u redo are both exercised. Mouse rows
 use the default one-row tab strip, so screen row 2 is text row 1.
 A case may stage extra files beside the fixture, and a key list may hold
@@ -29,6 +30,7 @@ import pty
 import re
 import runpy
 import select
+import signal
 import struct
 import subprocess
 import sys
@@ -504,6 +506,13 @@ def run_disk(args, name, vt_type, runtime):
                XDG_CACHE_HOME=str(root / "cache"), TMPDIR=str(root / "tmp"), TERM=args.term,
                YEW_RUNTIME_DIR=str(runtime), YEW_LOG=str(root / "yew.log"),
                YEW_CLIPBOARD="none", YEW_OSC52="off", ROW_SUFFIX="txt")
+    if name == "disk-save-enospc":
+        faults = root / "faults.log"
+        armed = root / "armed"
+        env.update(LD_PRELOAD=str(Path(args.fault_shim).resolve(strict=True)),
+                   YEW_FAULT_LOG=str(faults), YEW_FAULT_SIGNAL_ENABLE="1",
+                   YEW_FAULT_TTY_ARMED_MARKER=str(armed), YEW_FAULT_STORAGE_ONLY="1",
+                   YEW_FAULT_ENOSPC_AT="0", YEW_LOG="/dev/null")
     path = root / "fixture.txt"
     original, outside = b"alpha!\n", b"bravo!\n"
     path.write_bytes(original)
@@ -533,7 +542,7 @@ def run_disk(args, name, vt_type, runtime):
         try:
             s = Session(str(Path(args.yew).resolve()), str(root), env, log)
             wait("initial file", lambda rows: shows(rows, "alpha!") and rows[-1].startswith(" L "))
-            if name in ("disk-dirty-keeps-edits", "disk-save-conflict"):
+            if name in ("disk-dirty-keeps-edits", "disk-save-conflict", "disk-save-enospc"):
                 s.send(b"iKEEP: ")
                 s.send(ESC)
                 wait("unsaved text", lambda rows: shows(rows, "KEEP: alpha!") and rows[-1].startswith(" L "))
@@ -549,6 +558,29 @@ def run_disk(args, name, vt_type, runtime):
                 wait("overwrite prompt", lambda rows: any(
                     "file changed on disk" in line and "verwrite" in line for line in rows))
                 assert path.read_bytes() == outside, "save clobbered the outside bytes"
+            elif name == "disk-save-enospc":
+                # Observe an actual poll, then restore the baseline. The next
+                # poll isn't due for a second. Arm only around the save, not
+                # the preceding journal writes or the watcher's disk read.
+                rewrite_same_stamp(path, outside)
+                wait("dirty warning", lambda rows: "file changed on disk" in rows[-1])
+                rewrite_same_stamp(path, original)
+                child = os.pidfd_open(s.pid)
+                try:
+                    signal.pidfd_send_signal(child, signal.SIGUSR2)
+                finally:
+                    os.close(child)
+                wait("fault shim armed", lambda _: armed.read_bytes() == b"A")
+                s.send(b"s")
+                wait("save result", lambda rows: "could not write" in rows[-1] or "wrote " in rows[-1])
+                trace = faults.read_text().splitlines()
+                assert path.read_bytes() == original, f"failed save replaced disk bytes: {trace[:3]}"
+                assert trace[:2] == ["0 write pass", "1 write errno=ENOSPC"], trace[:3]
+                assert "could not write" in screen()[-1], "no save error"
+                assert shows(screen(), "KEEP: alpha!"), "failed save lost edits"
+                s.send(b"s")
+                wait("successful retry", lambda rows: "wrote " in rows[-1])
+                assert path.read_bytes() == b"KEEP: " + original, "retry lost edits"
             elif name == "disk-dirty-keeps-edits":
                 rewrite_same_stamp(path, outside)
                 wait("dirty warning", lambda rows: "file changed on disk" in rows[-1] and ":reload!" in rows[-1])
@@ -637,10 +669,12 @@ def main():
     ap.add_argument("--keep", default="target/editing-row")
     ap.add_argument("--case", action="append", default=[])
     ap.add_argument("--term", default="xterm-256color")
+    ap.add_argument("--fault-shim", help="torture-live only, inside its Linux container")
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args()
     root = Path(__file__).resolve().parent.parent
+    disk_rows = DISK_ROWS + (("disk-save-enospc",) if args.fault_shim else ())
     save_as_dir = root / "tests/save-as"
     save_as_names = [r["name"] for r in json.loads((save_as_dir / "manifest.json").read_text())]
     book_name = "book-recording-own-version"
@@ -656,16 +690,16 @@ def main():
                                   env=dict(os.environ, SHELL="/bin/sh")).returncode
         return int(bool(rc or extra or book or observer))
     if args.list:
-        print("\n".join([r[0] for r in CASES] + list(DISK_ROWS) + save_as_names + [book_name, selection_name]))
+        print("\n".join([r[0] for r in CASES] + list(disk_rows) + save_as_names + [book_name, selection_name]))
         return 0
-    unknown = set(args.case) - ({r[0] for r in CASES} | set(DISK_ROWS) | set(save_as_names) | {book_name, selection_name})
+    unknown = set(args.case) - ({r[0] for r in CASES} | set(disk_rows) | set(save_as_names) | {book_name, selection_name})
     if unknown:
         ap.error("unknown cases: " + ", ".join(sorted(unknown)))
     red = 0
     for row in CASES:
         if not args.case or row[0] in args.case:
             red += not run(args, row)
-    chosen_disk = [n for n in DISK_ROWS if not args.case or n in args.case]
+    chosen_disk = [n for n in disk_rows if not args.case or n in args.case]
     if chosen_disk:
         vt_type = runpy.run_path(str(root / "tests/selection/terminal.py"))["VT"]
         for name in chosen_disk:
