@@ -28,6 +28,11 @@ PR = {
 FULL = dict(PR, **{'macos-perf': ['editor', 'components']})
 PUSH = dict(FULL, **{'macos-fuzz': ['against-c-1', 'against-c-2', 'against-c-3', 'against-c-4']})
 ALL = dict(PUSH, port=[U, M, A], **{'macos-unit': list(range(1, 9))})
+# The scheduled profiles: Monday to Saturday nights, and a dispatch with
+# profile=nightly, run every Linux cell and no macOS runner; Sunday, a full
+# dispatch and a full-matrix pull request run every cell (ALL).
+LINUX = dict({job: cells for job, cells in PR.items() if job != 'macos-cmdcomp'}, oracle=[U, A])
+WEEKDAY, SUNDAY = '37 9 * * 1-6', '37 9 * * 0'
 AXES = {'unit': 'shard', 'macos-unit': 'shard', 'checked-cases': 'shard',
         'fuzz': 'family', 'macos-fuzz': 'family', 'macos-perf': 'family'}
 SELECT = "contains(fromJSON(needs.legs.outputs.suites || '[]'), '%s')"
@@ -156,13 +161,13 @@ def payload(branch='test-plant-checked-cases--1', *, draft=True, base='work', fo
             'head': {'ref': branch, 'repo': {'full_name': 'fork/yew'} if fork else repo}}}
 
 
-def plan(event='pull_request', data=None, label='', code=0):
+def plan(event='pull_request', data=None, label='', code=0, schedule='', profile=''):
     with tempfile.TemporaryDirectory(prefix='fanout-') as tmp:
         event_path = Path(tmp) / 'event.json'
         event_path.write_text(json.dumps(data or {}))
         output = Path(tmp) / 'output'
         env = {'PATH': os.environ['PATH'], 'HOME': tmp, 'SHELL': '/bin/sh', 'EVENT': event,
-               'LABELS': label, 'GITHUB_EVENT_PATH': str(event_path)}
+               'LABELS': label, 'GITHUB_EVENT_PATH': str(event_path), 'SCHEDULE': schedule, 'PROFILE': profile}
         child = subprocess.run([sys.executable, '-I', str(ROOT / 'ci/legs.py'), '--github-output', str(output)],
                                cwd=ROOT, env=env, capture_output=True, text=True, timeout=15)
         assert child.returncode == code, f'{event}: exit {child.returncode}, expected {code}: {child.stderr}'
@@ -173,8 +178,8 @@ def plan(event='pull_request', data=None, label='', code=0):
         return {key: json.loads(raw) for key, raw in (line.split('=', 1) for line in child.stdout.splitlines())}
 
 
-def event_case(blocks, event, expected, *, label='', data=None, cap=10):
-    selected = plan(event, data, label)
+def event_case(blocks, event, expected, *, label='', data=None, cap=10, schedule='', profile=''):
+    selected = plan(event, data, label, schedule=schedule, profile=profile)
     actual = leaves(blocks, selected, night_red=(event == 'schedule'))
     count = validate_leaves(actual, expected)
     return count + ' ' + bounded(blocks, actual, cap)
@@ -228,17 +233,22 @@ def main():
     checks = [
         ('fanout-workflow-wiring', lambda: wiring(blocks)),
         ('fanout-ordinary-pr-leaves', lambda: event_case(blocks, 'pull_request', PR)),
-        ('fanout-full-pr-leaves', lambda: event_case(blocks, 'pull_request', FULL, label='full-matrix')),
+        ('fanout-full-pr-leaves', lambda: event_case(blocks, 'pull_request', ALL, label='full-matrix')),
         ('fanout-trunk-leaves', lambda: event_case(blocks, 'push', PUSH)),
-        ('fanout-nightly-leaves', lambda: event_case(blocks, 'schedule', dict(ALL, **{'nightly-red': [None]}))),
+        ('fanout-nightly-leaves', lambda: event_case(blocks, 'schedule', dict(LINUX, **{'nightly-red': [None]}),
+                                                     schedule=WEEKDAY)),
+        ('fanout-sunday-leaves', lambda: event_case(blocks, 'schedule', dict(ALL, **{'nightly-red': [None]}),
+                                                    schedule=SUNDAY)),
         ('fanout-dispatch-leaves', lambda: event_case(blocks, 'workflow_dispatch', ALL, data=payload())),
+        ('fanout-dispatch-nightly-leaves', lambda: event_case(blocks, 'workflow_dispatch', LINUX, data=payload(),
+                                                              profile='nightly')),
         ('fanout-plant-single-suite', lambda: plant_cases(blocks)),
         ('fanout-plant-invalid', refusal_cases),
         ('fanout-uncapped-control-refused', lambda: cap_control(blocks)),
     ]
     for name, data in [('ready', payload(draft=False)), ('default-target', payload(base='trunk')),
                        ('fork', payload(fork=True)), ('ordinary-title', payload(title='An actual change'))]:
-        checks.append((f'fanout-not-plant-{name}', lambda data=data: event_case(blocks, 'pull_request', FULL,
+        checks.append((f'fanout-not-plant-{name}', lambda data=data: event_case(blocks, 'pull_request', ALL,
                                                                                data=data, label='full-matrix')))
     return 0 if all([check(name, test) for name, test in checks]) else 1
 
