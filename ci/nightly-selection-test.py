@@ -24,7 +24,7 @@ WORKLOAD = {
     'macos-unit': 'bdb302d2a0be4f1bf3413df1f2fc80d14940747804c667dbc137cb6532279bea',
     'fuzz': '884b806da8f1e9ef55773472d01bd4030152bd78d379f91f8d2ab7ab08bc4012',
     'checked-cases': 'f3adadf01e5968ba3cae30d5112d1a655836d43306b16b92a4630004b079cb5f',
-    'oracle': '213d8fc1fe217430a0afd70ca5fcd105aadb5606df52a50a86ff9e444fba6fa6',
+    'oracle': 'b98addf3ea1da539def5714fa1c8a3f9d2b04ffca6b3cb2ab17281bcc663ac87',
     'oracle-cmdcomp': '427dcf4700b6a12fe37924043a0549a182b743ddda1201f8078b0d1dc0a30e69',
     'macos-cmdcomp': '9db437a10fb8faeee33a7cc353bca054f82d514fe797005b77d59da4075979fe',
     'macos-fuzz': 'c1ff06d2382ffadf309a91ac81bb4cd6697f26cd3febf44312522a3fcaf68c26',
