@@ -6,6 +6,7 @@ not just a theme name. Keep the VT snapshots and wire under --out on red.
 """
 import argparse
 from pathlib import Path
+import re
 import runpy
 import sys
 import time
@@ -16,6 +17,8 @@ Session, find, sgr = UI['Session'], UI['find'], UI['sgr']
 TITLE = 'Theme preview'
 DOWN = b'\x1b[B'
 UP = b'\x1b[A'
+HOME = b'\x1b[H'
+PAGE_DOWN = b'\x1b[6~'
 ESC = b'\x1b'
 ENTER = b'\r'
 DARK = 'quiver-dark'
@@ -192,6 +195,91 @@ def truncated_row(s):
     assert has(rows, 'a-extra-000'), 'truncation did not retain the first lexical name'
 
 
+def many_themes(s):
+    directory = user_themes(s)
+    original = (ROOT / 'runtime/themes/quiver-dark.fl').read_text()
+    backgrounds = {}
+    for i in range(42):
+        name = f'zz-wide-{i:02d}'
+        bg = f'{0x212100 + i:06x}'
+        (directory / f'{name}.fl').write_text(
+            original.replace('name: "quiver-dark"', f'name: "{name}"')
+                    .replace('bg: "#12141a"', f'bg: "#{bg}"'))
+        backgrounds[name] = rgb(bg)
+    return backgrounds
+
+
+def selected_name(frame, names):
+    vt, rows = frame
+    selected = []
+    for y, line in enumerate(rows):
+        words = line.split()
+        if words and words[0] in names and 7 in vt.cells[y, line.index(words[0])][1][2]:
+            selected.append(words[0])
+    assert len(selected) == 1, ('selected theme rows', selected)
+    return selected[0]
+
+
+def last_preview(frame, backgrounds):
+    last = max(backgrounds)
+    selected = selected_name(frame, backgrounds.keys() | COLORS.keys())
+    assert selected == last, ('last selectable theme', selected, last)
+    themed(frame, DARK, backgrounds[last])
+
+
+def many_down_row(s):
+    backgrounds = many_themes(s)
+    open_picker(s)
+    s.send(HOME)
+    for _ in range(len(backgrounds) + len(COLORS) - 1):
+        s.send(DOWN, .04)
+    s.pump(.2)
+    last_preview(s.frame('last-by-down'), backgrounds)
+
+
+def many_page_row(s):
+    backgrounds = many_themes(s)
+    open_picker(s)
+    s.send(HOME)
+    for _ in range(8):
+        s.send(PAGE_DOWN)
+    last_preview(s.frame('last-by-page-down'), backgrounds)
+    # A non-empty query must also keep more than 32 ranked matches.
+    s.send(b'zz-wide')
+    frame = s.frame('many-matches')
+    assert has(frame[1], f'{len(backgrounds)}/{len(backgrounds) + len(COLORS)}')
+    s.send(HOME)
+    for _ in range(8):
+        s.send(PAGE_DOWN)
+    last_preview(s.frame('filtered-last-by-page-down'), backgrounds)
+
+
+def selectable_total_row(s):
+    backgrounds = many_themes(s)
+    names = sorted(backgrounds.keys() | COLORS.keys())
+    _, rows = open_picker(s)
+    footer = next((line for line in rows if 'click apply' in line), '')
+    count = re.search(r'\b(\d+)/(\d+)\b', footer)
+    assert count is not None, ('no footer count', footer)
+    matched, total = map(int, count.groups())
+    assert matched == total == len(names), (matched, total, len(names))
+    s.send(HOME)
+    seen = []
+    for i in range(total + 1):
+        frame = s.frame(f'selectable-{i:02d}')
+        name = selected_name(frame, names)
+        if seen and name == seen[-1]:
+            break
+        seen.append(name)
+        if name in backgrounds:
+            themed(frame, DARK, backgrounds[name])
+        else:
+            themed(frame, name)
+        s.send(DOWN)
+    assert len(seen) == total, ('selectable rows vs footer total', len(seen), total)
+    assert seen == names and name == names[-1], ('not one ordered pass then stop', seen, name)
+
+
 def staged_row(s):
     path = user_themes(s) / 'quiver-light.fl'
     original = (ROOT / 'runtime/themes/quiver-light.fl').read_text()
@@ -239,6 +327,9 @@ CASES = {
     'theme-picker-small-height': small_row,
     'theme-picker-invalid': invalid_row,
     'theme-picker-truncated': truncated_row,
+    'theme-picker-many-down': many_down_row,
+    'theme-picker-many-page-down': many_page_row,
+    'theme-picker-selectable-total': selectable_total_row,
     'theme-picker-staged': staged_row,
     'theme-set-completion': completion_row,
     'theme-toggle-history': history_row,
