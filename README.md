@@ -155,12 +155,18 @@ measurements. The schedule expression, not its possibly delayed delivery
 time, chooses the profile. Both scheduled profiles report failures through
 the nightly issue path; scheduled and manual runs are never auto-cancelled.
 
-An ordinary pull request retains the macOS oracle/release and hard
-command-completion harness builds. The `full-matrix` label restores every
-macOS leg, including port, units and fuzz. Manual `ci` dispatch defaults to
+An ordinary pull request runs one macOS job, `macOS smoke only, not the
+merge gate`: the port and its demo_paint built on the native tier, and the
+oracle's campaign 01, 03, 04 and 07 pty goldens run against them by name.
+The `full-matrix` label runs every macOS leg (oracle with its release-tier
+and hard command-completion harness builds, port, units, fuzz and advisory
+measurements) and is the merge gate. Manual `ci` dispatch defaults to
 `profile=full`; `profile=nightly` rehearses Linux-only selection at the
-chosen ref. The `legs` log and summary name the actual profile and selected
-macOS work. Rehearsal results are not evidence that absent macOS jobs ran.
+chosen ref; `profile=oracle` runs every Linux job with the macOS oracle and
+its harness build and no other macOS job, for a check whose expected failure
+is an oracle row on macOS. The `legs` log and summary name the actual
+profile and selected macOS work (`macos=smoke` on an ordinary pull request).
+Smoke and rehearsal results are not evidence that absent macOS jobs ran.
 Trunk pushes retain their conservative same-tree evidence checks.
 
 CI reports the largest explicit wolf build's peak RSS, its native-tier
