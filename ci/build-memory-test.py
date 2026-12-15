@@ -331,8 +331,11 @@ def no_build_families(work):
 
 WORKFLOWS = {
     # ci.yml with the trunk push lookup: the legs job reads runs, names its tree and hands its
-    # The macOS harness build moved unchanged to its own job.
-    ".github/workflows/ci.yml": "5129cf39c505cfb7c21278d4643a109ca358b5960da60dbf27e8d15359bb976f",
+    # The macOS harness build moved unchanged to its own job. The ordinary pull
+    # request's macOS smoke (native tier, no compiler memory report), the
+    # oracle dispatch profile and the label-aware pull request groups add a
+    # job, an output, an option and a concurrency expression.
+    ".github/workflows/ci.yml": "865d39d19575138cd28773c3df1310c96c8d4e7ce8c14f78828e07d7242c7a62",
     ".github/workflows/toyvm.yml": "dd36e8c9db62dfe80a252f6a064524b528762d0a48646984fbca54a7d70dd89f",
     ".github/workflows/float-hosts.yml": "73ee4db9283aedc1c4c782dbbd1320a5f29305e1fb612410be013278c4347373",
 }

@@ -3,16 +3,18 @@
 
     ci/legs-test.py
 
-  L1  the legs by event: a pull request and a trunk push run `oracle` on
-      every host and `port` on every host but macOS; an ordinary pull
-      request omits macos-perf. A trunk push also runs `macos-fuzz`, which a pull request leaves; the
+  L1  the legs by event: a trunk push runs `oracle` on every host and
+      `port` on every host but macOS; an ordinary pull request runs both on
+      Linux alone and the macOS smoke in place of the oracle's macOS leg,
+      and omits macos-perf. A trunk push also runs `macos-fuzz`, which a pull request leaves; the
       Sunday and a full dispatch run every leg and both macOS jobs; an event the
       planner does not know keeps its prior perf selection; no
       event is a usage error.
-  L2  what the pull request leaves is exactly the macOS port, and the
-      Sunday runs it; the pull request keeps a macOS leg (the oracle's: its
-      pty goldens caught wolf-lang#794 on macOS); every leg of every event
-      is one of the legs before tl30. A pull request leaves `macos-fuzz`
+  L2  what the ordinary pull request leaves is exactly the macOS port and
+      the oracle's macOS leg, and the Sunday runs both; in their place it
+      runs the macOS smoke (the oracle's pty campaigns on the native tier:
+      those goldens caught wolf-lang#794 on macOS), which no other event
+      runs; every leg of every event is one of the legs before tl30. A pull request leaves `macos-fuzz`
       and a trunk push, Sunday and a full dispatch run it: the one red only
       a macOS fuzz family caught (yew#100) came on a trunk push.
   L3  the hosts before tl30 (.github/workflows/ci.yml at trunk 9bd219c):
@@ -37,10 +39,16 @@
       gate) needs it, runs on ubuntu, and only where the linux oracle leg
       runs; `macos-cmdcomp` (the macOS oracle leg's perf_cmdcomp harness
       build, a hard gate, handed to macos-perf by artifact) needs it, runs
-      on macOS, and only where the macOS oracle leg runs; the outputs are
+      on macOS, and only where the macOS oracle leg runs; `macos-smoke`
+      needs it, runs on macOS where the plan says, is named as no merge
+      gate, builds the native tier and runs the oracle job's four pty
+      campaigns there, each step the oracle's own with the native binary;
+      the outputs are
       declared; the trunk
       push, the pull request, the Sunday sweep and the dispatch are there; cancel-in-progress
-      is for pull requests only and every other run has a group of its own
+      is for pull requests only, a full-matrix run has a group apart from
+      the ordinary run's (adding the label never cancels the ordinary run
+      at the same head) and every other run has a group of its own
       run id; a red nightly, and only a red nightly, runs
       ci/nightly-red.sh with issues: write.
   L5  ci/nightly-red.sh against a stand-in `gh`: no open issue opens one,
@@ -113,11 +121,15 @@ BEFORE = {
 }
 # An ordinary pull request leaves macos-fuzz and macos-perf. A trunk
 # push runs both unless it finds them green at its commit (L8).
-BEFORE.update(macos_fuzz=True, macos_perf=True)
+BEFORE.update(macos_fuzz=True, macos_perf=True, macos_smoke=False)
 MERGE = {"matrix_port": [BEFORE["matrix_port"][0], BEFORE["matrix_port"][2]], "matrix_oracle": BEFORE["matrix_oracle"],
-         "macos_fuzz": False, "macos_perf": False}
+         "macos_fuzz": False, "macos_perf": False, "macos_smoke": False}
 PUSH = dict(MERGE, macos_fuzz=True, macos_perf=True)
-MOVED = {"matrix_port": [BEFORE["matrix_port"][1]], "matrix_oracle": []}
+# The ordinary pull request: every Linux leg, and the macOS smoke in place
+# of the oracle's macOS leg (and so of its perf_cmdcomp harness build). The
+# full-matrix label, the trunk push, Sunday and a full dispatch keep it.
+SMOKE = dict(MERGE, matrix_oracle=[l for l in BEFORE["matrix_oracle"] if l["os"] != M], macos_smoke=True)
+MOVED = {"matrix_port": [BEFORE["matrix_port"][1]], "matrix_oracle": [BEFORE["matrix_oracle"][1]]}
 
 
 def matrices(m):
@@ -138,10 +150,12 @@ def hosts(m):
 
 
 # --- L1 the legs by event ---------------------------------------------------------
-for ev, want, fz in (("pull_request", MERGE, "no macos-fuzz"), ("push", PUSH, "macos-fuzz")):
-    got = plan(ev)
-    say(got == want, "L1 %s: oracle on every host, port on every host but macOS, macos_perf=%s, %s (%s, macos_fuzz=%s)"
-        % (ev, got.get("macos_perf"), fz, json.dumps(hosts(got)) if "ERROR" not in got else got, got.get("macos_fuzz")))
+got = plan("pull_request")
+say(got == SMOKE, "L1 pull_request: oracle and port on Linux alone, the macOS smoke, macos_perf=%s, no macos-fuzz (%s, macos_fuzz=%s, macos_smoke=%s)"
+    % (got.get("macos_perf"), json.dumps(hosts(got)) if "ERROR" not in got else got, got.get("macos_fuzz"), got.get("macos_smoke")))
+got = plan("push")
+say(got == PUSH, "L1 push: oracle on every host, port on every host but macOS, macos_perf=%s, macos-fuzz, no smoke (%s, macos_fuzz=%s)"
+    % (got.get("macos_perf"), json.dumps(hosts(got)) if "ERROR" not in got else got, got.get("macos_fuzz")))
 for ev in ("schedule", "workflow_dispatch"):
     got = plan(ev)
     say(got == BEFORE, "L1 %s: both jobs on every host (%s)" % (ev, json.dumps(hosts(got)) if "ERROR" not in got else got))
@@ -153,9 +167,13 @@ say(plan(None) == {"ERROR": 2}, "L1 no event is a usage error")
 pr, night = plan("pull_request"), plan("schedule")
 if "ERROR" not in pr and "ERROR" not in night:
     left = {k: [l for l in v if l not in pr.get(k, [])] for k, v in matrices(night).items()}
-    say(left == MOVED, "L2 what a pull request leaves is exactly the macOS port: %s" % json.dumps({k: hosts({k: v})[k] for k, v in left.items() if v}))
+    say(left == MOVED, "L2 what a pull request leaves is exactly the macOS port and the oracle's macOS leg: %s" % json.dumps({k: hosts({k: v})[k] for k, v in left.items() if v}))
     say(all(l in night[k] for k, v in matrices(pr).items() for l in v), "L2 every leg a pull request runs, the Sunday sweep runs too")
-    say(any(l["os"] == M for l in pr["matrix_oracle"]), "L2 a pull request keeps a macOS leg: the oracle's (its pty goldens, wolf-lang#794)")
+    smoke = {e: plan(e).get("macos_smoke") for e in ("pull_request", "push", "schedule", "workflow_dispatch", "repository_dispatch")}
+    say(smoke == {"pull_request": True, "push": False, "schedule": False, "workflow_dispatch": False, "repository_dispatch": False},
+        "L2 a pull request runs the macOS smoke in place of the oracle's macOS leg (its pty goldens, wolf-lang#794); no other event runs it: %s" % smoke)
+    say(all(any(l["os"] == M for l in plan(e).get("matrix_oracle", [])) for e in ("push", "schedule", "workflow_dispatch")),
+        "L2 the trunk push, the Sunday sweep and a full dispatch keep the oracle's macOS leg")
     say(pr.get("macos_perf") is False and night.get("macos_perf") is True, "L2 ordinary pull requests omit advisory macos-perf; the Sunday sweep runs it")
     fz = {e: plan(e).get("macos_fuzz") for e in ("pull_request", "push", "schedule", "workflow_dispatch")}
     say(fz == {"pull_request": False, "push": True, "schedule": True, "workflow_dispatch": True},
@@ -171,7 +189,7 @@ say(night == BEFORE, "L3 the Sunday sweep runs exactly the original full legs: %
 # --- L4 the wiring -----------------------------------------------------------------
 wf = open(WORKFLOW, encoding="utf-8").read()
 JOBS = re.findall(r"^  ([A-Za-z0-9_-]+):\s*$", wf[wf.index("\njobs:\n"):], re.M)
-say(JOBS == ["legs", "port", "unit", "macos-unit", "fuzz", "checked-cases", "oracle", "oracle-cmdcomp", "macos-cmdcomp", "macos-fuzz", "macos-perf", "nightly-red"], "L4 the jobs: %s" % " ".join(JOBS))
+say(JOBS == ["legs", "port", "unit", "macos-unit", "fuzz", "checked-cases", "oracle", "oracle-cmdcomp", "macos-cmdcomp", "macos-fuzz", "macos-perf", "macos-smoke", "nightly-red"], "L4 the jobs: %s" % " ".join(JOBS))
 blocks = {}
 for j in JOBS:
     m = re.search(r"^  %s:\s*\n(.*?)(?=^  [A-Za-z0-9_-]+:\s*$|\Z)" % re.escape(j), wf, re.M | re.S)
@@ -287,6 +305,37 @@ say("    needs: legs\n" in mc and re.search(r"^    runs-on: macos-latest$", mc, 
     and "          tools/run-perf-cmdcomp --build-only\n" in mc and "PERF_PREBUILT" not in mc
     and "tools/run-perf-cmdcomp" not in blocks["oracle"] and "    needs: [legs, oracle, macos-cmdcomp]\n" in blocks["macos-perf"],
     "L4 macos-cmdcomp needs the legs and builds the macOS oracle leg's perf_cmdcomp harness on macOS, where that leg runs, for macos-perf")
+
+
+# The ordinary pull request's macOS smoke, in place of the oracle's macOS leg
+# (which the full-matrix label, the trunk push, Sunday and a full dispatch
+# keep): C's tree and the native tier built, then the oracle job's four pty
+# campaigns there. Each smoke step's commands are the oracle step's own with
+# the native binary for the release one, so the smoke samples the gate and
+# cannot drift from it; its name says it is no merge gate.
+def run_body(block, step):
+    m = re.search(r"^      - name: %s\n(?:        (?!run:).*\n)*        run: \|\n((?:(?:          .*)?\n)*)" % re.escape(step), block, re.M)
+    return m.group(1).rstrip() if m else None
+
+
+SMOKE_STEPS = {
+    "goldens, campaign 01 on the native tier (the oracle leg's step, a smoke)": "goldens, campaign 01 (yw01's gate; osc52_frame from yw02)",
+    "goldens, campaign 03 on the native tier (the oracle leg's step, a smoke)": "goldens, campaign 03 (yw03's gate, M-YW3)",
+    "goldens, campaign 04 on the native tier (the oracle leg's step, a smoke)": "goldens, campaign 04 (yw04's gate, M-YW4)",
+    "goldens, campaign 07 on the native tier (the oracle leg's step, a smoke)": "goldens, campaign 07's recorder, batch and macro UX (yw09's gate, M-YW7)",
+}
+sm = blocks.get("macos-smoke", "")
+smoke_name = re.search(r"^    name: (.*)$", sm, re.M)
+say("    needs: legs\n" in sm and re.search(r"^    runs-on: macos-latest$", sm, re.M) is not None
+    and "    if: ${{ needs.legs.outputs.macos_smoke == 'true' }}\n" in sm
+    and smoke_name is not None and "not the merge gate" in smoke_name.group(1) and "full-matrix" in smoke_name.group(1)
+    and "        run: tools/oracle --cc clang --build-only\n" in sm and "          tools/build --native\n" in sm
+    and "          tools/build-demo --native\n" in sm and "target/release/" not in sm and "--release" not in sm,
+    "L4 macos-smoke needs the legs, runs on macOS where the plan says, is named as no merge gate, and builds C's tree and the native tier alone")
+copied = {s: (run_body(sm, s), run_body(blocks["oracle"], o)) for s, o in SMOKE_STEPS.items()}
+drift = [s for s, (a, b) in copied.items() if a is None or b is None or a != b.replace("target/release/yew", "target/native/yew")]
+say(not drift and re.findall(r"^      - name: (goldens, .*)$", sm, re.M) == list(SMOKE_STEPS),
+    "L4 the smoke's four pty campaigns are the oracle leg's steps, on the native binary" + ("" if not drift else ": not the oracle's: " + "; ".join(drift)))
 say(re.search(r"^  push:\n    branches: \[trunk\]\n", wf, re.M) is not None and re.search(r"^  pull_request:\s*$", wf, re.M) is not None
     and re.search(r"^  schedule:\n(\s+#.*\n)*\s+- cron: ", wf, re.M) is not None and re.search(r"^  workflow_dispatch:\s*$", wf, re.M) is not None,
     "L4 the trunk push, the pull request, the Sunday sweep and the dispatch are there")
@@ -295,6 +344,14 @@ g = re.search(r"^concurrency:\n  group: (.*)$", wf, re.M)
 g = g.group(1).rstrip() if g else ""
 say(g.endswith("|| format('ci-{0}-{1}', github.event_name, github.run_id) }}") and "github.head_ref" in g,
     "L4 a pull request's runs share its branch's group; every other run has a group of its own run id")
+# A label never cancels a run at the same head: the full-matrix run's group is
+# apart from the ordinary run's (adding the label at the head leaves the
+# ordinary run to finish), and a run for any other label, or for removing one,
+# has a group of its own run id. A new push still frees its tier's slots.
+say("format('ci-pr-{0}-{1}', github.head_ref, " in g
+    and "contains(github.event.pull_request.labels.*.name, 'full-matrix') && 'full' || 'pr'" in g
+    and "(github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'full-matrix') && format('label-{0}', github.run_id)" in g,
+    "L4 adding full-matrix starts a run in a group apart from the ordinary run's, and another label's run has a group of its own: no label cancels a run at the same head")
 n = blocks["nightly-red"]
 say("    needs: [legs, port, unit, macos-unit, fuzz, checked-cases, oracle, oracle-cmdcomp, macos-cmdcomp, macos-fuzz, macos-perf]\n" in n and "    if: ${{ failure() && github.event_name == 'schedule' }}\n" in n
     and "      issues: write\n" in n and "        run: ci/nightly-red.sh\n" in n and "WORKFLOW: ${{ github.workflow }}" in n,
@@ -350,6 +407,12 @@ SLOWEST = {
     ("macos-fuzz", "against-c-3"): 61,    # fuzz_panes
     ("macos-fuzz", "against-c-4"): 57.6,  # fuzz_groups 56.8 and the C build
     ("macos-perf", "editor"): 32, ("macos-perf", "components"): 7,
+    # The smoke: C's tree built (the oracle leg's C step took 4.4 with its unit
+    # suite), the native tier of the port and of demo_paint (the port job's
+    # both-tier build 68.9 less the release tier's 64.3, so about 5 each), and
+    # four campaigns the oracle leg runs in 3.5 on the release tier. An
+    # estimate until the job's first run measures it.
+    ("macos-smoke", None): 25,
     ("nightly-red", None): 1,
 }
 
@@ -578,7 +641,7 @@ def green(tree=None, step=True, drop=(), swap=None, extra=()):
 
 FULL = PUSH
 NO_MAC = {"matrix_port": MERGE["matrix_port"], "matrix_oracle": [l for l in MERGE["matrix_oracle"] if l["os"] != M],
-          "macos_fuzz": False, "macos_perf": False}
+          "macos_fuzz": False, "macos_perf": False, "macos_smoke": False}
 SEEN = []   # every plan's printed output, for the token check
 
 
@@ -775,7 +838,7 @@ row("the checkout is not the pushed commit: every macOS kind runs", api, FULL, s
 say(api.requests == [], "L8 a checkout that is not the pushed commit asks nothing")
 api.close()
 
-for ev, want in (("pull_request", MERGE), ("schedule", BEFORE), ("workflow_dispatch", BEFORE)):
+for ev, want in (("pull_request", SMOKE), ("schedule", BEFORE), ("workflow_dispatch", BEFORE)):
     api = FakeAPI([wrun(7040)], {7040: green()})
     got, err = push_plan(api, event=ev)
     say(got == want and api.requests == [] and not VERDICT.search(err),

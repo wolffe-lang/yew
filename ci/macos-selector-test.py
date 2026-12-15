@@ -30,7 +30,10 @@ checks = {
     'yew-perf-selector-ordinary-pr': ordinary['macos_perf'] is False,
     'yew-perf-selector-opt-in-pr': labelled['macos_perf'] is True,
     'yew-perf-selector-weekly-dispatch': night['macos_perf'] is True and dispatch['macos_perf'] is True,
-    'yew-perf-selector-hard-oracle-unchanged': ordinary['matrix_oracle'] == labelled['matrix_oracle'] and any(leg['os'] == 'macos-latest' for leg in ordinary['matrix_oracle']) and "tools/run-perf-cmdcomp --build-only" in block('macos-cmdcomp'),
+    # The hard oracle and its perf_cmdcomp harness build run at the label (the
+    # merge gate) and wherever the full sweep runs; an ordinary pull request
+    # runs the macOS smoke in their place.
+    'yew-perf-selector-hard-oracle-at-label': any(leg['os'] == 'macos-latest' for leg in labelled['matrix_oracle']) and not any(leg['os'] == 'macos-latest' for leg in ordinary['matrix_oracle']) and ordinary.get('macos_smoke') is True and labelled.get('macos_smoke') is False and "tools/run-perf-cmdcomp --build-only" in block('macos-cmdcomp'),
     'yew-perf-selector-label-wiring': "LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}" in block('legs') and 'types: [opened, synchronize, reopened, labeled, unlabeled]' in workflow,
     'yew-perf-selector-setup-hard': 'continue-on-error: true\n    steps:' not in block('macos-perf') and 'Restore and verify this head' in block('macos-perf'),
     'yew-perf-selector-nightly-alert': 'macos-perf' in block('nightly-red') and "github.event_name == 'schedule'" in block('nightly-red'),
