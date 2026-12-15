@@ -140,7 +140,7 @@ def legs(event, leave=(), labels=(), profile="full", schedule=""):
         out.update(macos_fuzz=False, macos_perf=False, macos_smoke=False)
         return out, "%s: oracle profile, every Linux leg and the macOS oracle with its harness build, no other macOS job" % event
     smoke = event == "pull_request"
-    if "oracle-macos" in leave or smoke:
+    if "oracle-macos" in leave:
         out["matrix_oracle"] = [l for l in out["matrix_oracle"] if l["os"] != MAC]
     perf_selected = event != "pull_request"
     out.update(macos_fuzz=event in FUZZ_EVENTS and "macos-fuzz" not in leave,
