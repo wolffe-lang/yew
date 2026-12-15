@@ -77,7 +77,8 @@ def full(data):
                 and len(data.get("matrix_oracle", [])) == 3
                 and any(x.get("os") == MAC for x in data["matrix_port"])
                 and any(x.get("os") == MAC for x in data["matrix_oracle"])
-                and data.get("macos_fuzz") is True and data.get("macos_perf") is True)
+                and data.get("macos_fuzz") is True and data.get("macos_perf") is True
+                and data.get("macos_smoke") is False)
 
 
 def linux_only(data):
@@ -85,7 +86,8 @@ def linux_only(data):
                 == ["ubuntu-24.04", "ubuntu-24.04-arm"]
                 and [x.get("os") for x in data.get("matrix_oracle", [])]
                 == ["ubuntu-24.04", "ubuntu-24.04-arm"]
-                and data.get("macos_fuzz") is False and data.get("macos_perf") is False)
+                and data.get("macos_fuzz") is False and data.get("macos_perf") is False
+                and data.get("macos_smoke") is False)
 
 
 def validate(text):
@@ -98,6 +100,7 @@ def validate(text):
     ordinary_r, ordinary = plan("pull_request")
     labelled_r, labelled = plan("pull_request", labels="unrelated,full-matrix")
     near_r, near = plan("pull_request", labels="not-full-matrix,full-matrix-extra")
+    oracle_r, oracle = plan("workflow_dispatch", profile="oracle")
     checks["nightly-plan-no-hosted-macos"] = linux_only(nightly)
     crons = re.findall(r'^\s+- cron: [\'"]([^\'"]+)[\'"]\s*$', text, re.M)
     checks["weekly-full-restores-macos"] = crons == [WEEKDAY, SUNDAY] and full(weekly)
@@ -105,14 +108,35 @@ def validate(text):
     checks["nightly-dispatch-profiles"] = (full(default) and full(dispatched)
                                            and linux_only(preview) and preview == nightly
                                            and dispatched == weekly)
-    checks["nightly-ordinary-pr-hard-builds"] = bool(ordinary and near == ordinary
+    # An ordinary pull request runs every Linux job and the macOS smoke; the
+    # oracle's macOS leg and its hard perf_cmdcomp harness build wait for the
+    # full-matrix label, which the merge requires.
+    checks["ordinary-pr-macos-smoke"] = bool(ordinary and near == ordinary
         and [x.get("os") for x in ordinary["matrix_port"]]
         == ["ubuntu-24.04", "ubuntu-24.04-arm"]
-        and any(x.get("os") == MAC for x in ordinary["matrix_oracle"])
+        and [x.get("os") for x in ordinary["matrix_oracle"]]
+        == ["ubuntu-24.04", "ubuntu-24.04-arm"]
         and ordinary.get("macos_fuzz") is False and ordinary.get("macos_perf") is False
-        and "tools/run-perf-cmdcomp --build-only" in block(text, "macos-cmdcomp"))
+        and ordinary.get("macos_smoke") is True
+        and "\n  macos-smoke:\n" in text
+        and "needs.legs.outputs.macos_smoke == 'true'" in block(text, "macos-smoke"))
+    checks["full-matrix-hard-builds"] = bool(labelled
+        and any(x.get("os") == MAC for x in labelled["matrix_oracle"])
+        and "tools/run-perf-cmdcomp --build-only" in block(text, "macos-cmdcomp")
+        and "contains(needs.legs.outputs.matrix_oracle, 'macos-latest')" in block(text, "macos-cmdcomp"))
+    # A dispatch with profile oracle runs exactly the ordinary pull request's
+    # selection before the smoke: every Linux job, the oracle's macOS leg and
+    # its perf_cmdcomp harness build, nothing else on macOS. A plant whose
+    # predicted red is an oracle row on macOS shows it without the full sweep.
+    checks["dispatch-oracle-profile"] = bool(oracle
+        and [x.get("os") for x in oracle["matrix_port"]]
+        == ["ubuntu-24.04", "ubuntu-24.04-arm"]
+        and [x.get("os") for x in oracle["matrix_oracle"]]
+        == ["ubuntu-24.04", MAC, "ubuntu-24.04-arm"]
+        and oracle.get("macos_fuzz") is False and oracle.get("macos_perf") is False
+        and oracle.get("macos_smoke") is False)
     checks["nightly-invalid-profile-refused"] = all(plan("workflow_dispatch", profile=x)[0].returncode == 2
-                                                   for x in ("FULL", "typo", "full,nightly"))
+                                                   for x in ("FULL", "typo", "full,nightly", "ORACLE", "oracle,full"))
     checks["nightly-invalid-schedule-refused"] = all(plan("schedule", schedule=x)[0].returncode == 2
                                                     for x in ("", "37 9 * * *", "37 9 * * 7"))
     checks["nightly-schedule-not-inherited-profile"] = (plan("schedule", profile="full", schedule=WEEKDAY)[1] == nightly
@@ -120,6 +144,8 @@ def validate(text):
     wanted = ((nightly_r, "schedule", "nightly", "false", "none"),
               (weekly_r, "schedule", "full", "false", "all"),
               (labelled_r, "pull_request", "full", "true", "all"),
+              (ordinary_r, "pull_request", "standard", "false", "smoke"),
+              (oracle_r, "workflow_dispatch", "oracle", "false", "partial"),
               (default_r, "workflow_dispatch", "full", "false", "all"),
               (preview_r, "workflow_dispatch", "nightly", "false", "none"))
     checks["nightly-profile-summary"] = all(
@@ -146,7 +172,7 @@ def validate(text):
         and lg.index("ci/nightly-selection-test.py") < lg.index('run: python3 ci/legs.py --github-output "$GITHUB_OUTPUT"')
         and "types: [opened, synchronize, reopened, labeled, unlabeled]" in text
         and re.search(r"workflow_dispatch:\n    inputs:\n      profile:\n(?: {8}[^\n]*\n)*?        default: full\n", text)
-        and "        options: [full, nightly]" in text)
+        and "        options: [full, nightly, oracle]" in text)
     # Static fan-out coverage supplements actual planner outputs: no Mac
     # unit shard/fuzz family may disappear behind a passing full selector.
     checks["nightly-full-fanout-preserved"] = (
