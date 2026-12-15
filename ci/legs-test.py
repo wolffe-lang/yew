@@ -344,6 +344,14 @@ g = re.search(r"^concurrency:\n  group: (.*)$", wf, re.M)
 g = g.group(1).rstrip() if g else ""
 say(g.endswith("|| format('ci-{0}-{1}', github.event_name, github.run_id) }}") and "github.head_ref" in g,
     "L4 a pull request's runs share its branch's group; every other run has a group of its own run id")
+# A label never cancels a run at the same head: the full-matrix run's group is
+# apart from the ordinary run's (adding the label at the head leaves the
+# ordinary run to finish), and a run for any other label, or for removing one,
+# has a group of its own run id. A new push still frees its tier's slots.
+say("format('ci-pr-{0}-{1}', github.head_ref, " in g
+    and "contains(github.event.pull_request.labels.*.name, 'full-matrix') && 'full' || 'pr'" in g
+    and "(github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'full-matrix') && format('label-{0}', github.run_id)" in g,
+    "L4 adding full-matrix starts a run in a group apart from the ordinary run's, and another label's run has a group of its own: no label cancels a run at the same head")
 n = blocks["nightly-red"]
 say("    needs: [legs, port, unit, macos-unit, fuzz, checked-cases, oracle, oracle-cmdcomp, macos-cmdcomp, macos-fuzz, macos-perf]\n" in n and "    if: ${{ failure() && github.event_name == 'schedule' }}\n" in n
     and "      issues: write\n" in n and "        run: ci/nightly-red.sh\n" in n and "WORKFLOW: ${{ github.workflow }}" in n,
