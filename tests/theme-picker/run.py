@@ -220,6 +220,33 @@ def selected_name(frame, names):
     return selected[0]
 
 
+def exact_row(s, short, long):
+    directory = user_themes(s)
+    original = (ROOT / 'runtime/themes/quiver-dark.fl').read_text()
+    backgrounds = {short: '313539', long: 'e9effb'}
+    for name, bg in backgrounds.items():
+        (directory / f'{name}.fl').write_text(
+            original.replace('name: "quiver-dark"', f'name: "{name}"')
+                    .replace('bg: "#12141a"', f'bg: "#{bg}"'))
+    s.send(f':theme {long}\r'.encode())
+    themed(s.frame('longer-theme'), DARK, rgb(backgrounds[long]))
+    assert selected_name(open_picker(s), backgrounds) == long, 'longer sibling did not start selected'
+    s.send(short[:-1].encode())
+    frame = s.frame('prefix')
+    assert selected_name(frame, backgrounds) == long, 'prefix displaced the current theme'
+    themed(frame, DARK, rgb(backgrounds[long]))
+    s.send(short[-1:].encode())
+    frame = s.frame('exact')
+    selected = selected_name(frame, backgrounds)
+    assert selected == short, ('exact selection', selected, short)
+    themed(frame, DARK, rgb(backgrounds[short]))
+    s.send(ENTER)
+    frame = s.frame('applied-exact')
+    assert not has(frame[1], TITLE), 'picker did not close'
+    assert has(frame[1], f'theme: {short} (this session)'), 'Enter did not apply the exact theme'
+    themed(frame, DARK, rgb(backgrounds[short]))
+
+
 def last_preview(frame, backgrounds):
     last = max(backgrounds)
     selected = selected_name(frame, backgrounds.keys() | COLORS.keys())
@@ -327,6 +354,8 @@ CASES = {
     'theme-picker-small-height': small_row,
     'theme-picker-invalid': invalid_row,
     'theme-picker-truncated': truncated_row,
+    'theme-picker-exact-everforest': lambda s: exact_row(s, 'everforest', 'everforest-light'),
+    'theme-picker-exact-rose-pine': lambda s: exact_row(s, 'rose-pine', 'rose-pine-dawn'),
     'theme-picker-many-down': many_down_row,
     'theme-picker-many-page-down': many_page_row,
     'theme-picker-selectable-total': selectable_total_row,
