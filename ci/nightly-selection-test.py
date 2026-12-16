@@ -129,11 +129,8 @@ def validate(text):
     checks["nightly-dispatch-profiles"] = (full(default) and full(dispatched)
                                            and linux_only(preview) and preview == nightly
                                            and dispatched == weekly)
-    checks["nightly-ordinary-pr-hard-builds"] = bool(ordinary and near == ordinary
-        and [x.get("os") for x in ordinary["matrix_port"]]
-        == ["ubuntu-24.04", "ubuntu-24.04-arm"]
-        and any(x.get("os") == MAC for x in ordinary["matrix_oracle"])
-        and ordinary.get("macos_fuzz") is False and ordinary.get("macos_perf") is False
+    checks["nightly-full-pr-hard-macos-builds"] = bool(labelled and weekly and labelled["matrix_oracle"] == weekly["matrix_oracle"]
+        and any(x.get("os") == MAC for x in labelled["matrix_oracle"])
         and "tools/run-perf-cmdcomp --build-only" in block(text, "macos-cmdcomp"))
     checks["nightly-invalid-profile-refused"] = all(plan("workflow_dispatch", profile=x)[0].returncode == 2
                                                    for x in ("FULL", "typo", "full,nightly"))
@@ -144,11 +141,14 @@ def validate(text):
     wanted = ((nightly_r, "schedule", "nightly", "false", "none"),
               (weekly_r, "schedule", "full", "false", "all"),
               (labelled_r, "pull_request", "full", "true", "all"),
+              (ordinary_r, "pull_request", "smoke", "false", "none"),
               (default_r, "workflow_dispatch", "full", "false", "all"),
               (preview_r, "workflow_dispatch", "nightly", "false", "none"))
     checks["nightly-profile-summary"] = all(
         f"PLAN event={event} profile={profile} label_full_matrix={label} macos={mac}" in r.stderr
         for r, event, profile, label, mac in wanted)
+    checks["pr-smoke-summary-names-actual-shards"] = (
+        "unit_shards=1 checked_shards=1 fuzz_families=0 " in ordinary_r.stderr)
     checks["nightly-linux-workload-preserved"] = bool(WORKLOAD) and all(
         workload_digest(text, key) == digest for key, digest in WORKLOAD.items())
     alert = block(text, "nightly-red")
@@ -161,7 +161,6 @@ def validate(text):
     checks["nightly-noncancelling"] = (
         "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n" in text
         and "format('ci-{0}-{1}', github.event_name, github.run_id)" in text)
-    lg = block(text, "legs")
     checks["nightly-selector-wiring"] = (
         "SCHEDULE: ${{ github.event.schedule }}" in lg
         and "PROFILE: ${{ inputs.profile }}" in lg
@@ -180,8 +179,6 @@ def validate(text):
         and "needs.legs.outputs.macos_fuzz == 'true'" in block(text, "macos-fuzz")
         and "family: [editor, components]" in block(text, "macos-perf")
         and "needs.legs.outputs.macos_perf == 'true'" in block(text, "macos-perf")
-        and "shard: [1, 2, 3, 4, 5, 6, 7, 8]" in block(text, "unit")
-        and "shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]" in block(text, "checked-cases")
         and "family: [port, port-2, against-c-1, against-c-2, against-c-3, against-c-4, against-c-5]" in block(text, "fuzz"))
     return checks
 
