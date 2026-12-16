@@ -57,4 +57,14 @@ It applies on top of `restore-after-reap.json`: it names that specification in
 `applies_after` and pins the intermediate file's SHA256. `tools/oracle-vt.py`
 lists the two in that order (`HARNESS_CHAIN`) and refuses them out of order or
 off the intermediate pin; `tools/oracle-vt-test.py` checks that the adapted
-harness differs from the original inside `ptc_allow_restore` only.
+harness differs from the original inside `ptc_allow_restore` only for this
+part of the chain.
+
+## Document context-menu gesture
+
+The port runs `s57_13_ctrl_click_menu` by itself with Ctrl+Shift+left in
+place of Ctrl+left, which now goes to a definition in a document. The
+`ptc_bytes` hook is inactive unless the name and the runner's opt-in match;
+it rewrites only that fixture's two SGR reports at their original cell.
+The captured frame is checked against the unchanged, digest-pinned C golden.
+The C fixture and editor are not edited. No other case gets the opt-in.
