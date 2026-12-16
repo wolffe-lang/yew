@@ -38,6 +38,33 @@ class Divergences(unittest.TestCase):
         self.row = "ruled\truling #135\ttests/divergences/ruled.golden\t" + hashlib.sha256(self.cgold.read_bytes()).hexdigest() + "\n"
         self.listing.write_text(self.row)
 
+    def test_ctrl_shift_modifier_is_scoped_to_its_original_golden(self):
+        case = harness.CTRL_MENU_CASE
+        with (self.tree / "tests/pty/registry.c").open("a") as registry:
+            registry.write(f" C({case}, x)\n C({case}_control, x)\n")
+        path = self.tree / f"tests/pty/goldens/{case}.golden"
+        path.write_text("unchanged C frame\n")
+        ck = hashlib.sha256(path.read_bytes()).hexdigest()
+        calls = []
+
+        def run(cmd, cwd, env):
+            calls.append((cwd, env.copy()))
+            return type("Result", (), {"returncode": 0})()
+
+        with patch.object(harness, 'CTRL_MENU_SHA256', ck), patch.dict(os.environ, YEW_PTY_CTRL_SHIFT_MENU='stale'), patch.object(harness.subprocess, 'run', side_effect=run), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(harness.run(self.tree, 'port', 'demo', '', set(), self.listing), 0)
+            path.write_text("unapproved frame\n")
+            with self.assertRaisesRegex(ValueError, f"C golden changed for {case}"):
+                harness.run(self.tree, 'port', 'demo', case, set(), self.listing)
+        adapted = [(cwd, env) for cwd, env in calls if 'YEW_PTY_CTRL_SHIFT_MENU' in env]
+        self.assertEqual(len(adapted), 1)
+        cwd, env = adapted[0]
+        self.assertEqual(cwd, self.tree)
+        self.assertEqual(env['YEW_PTY_FILTER'], case)
+        self.assertEqual(env['YEW_PTY_EXCLUDE'], case+'_control')
+        self.assertEqual(env['YEW_PTY_CTRL_SHIFT_MENU'], '1')
+        self.assertIn(case, calls[0][1]['YEW_PTY_EXCLUDE'])
+
     def test_routing_is_named_and_oracle_unchanged(self):
         calls = []
         def run(cmd, cwd, env):
