@@ -413,7 +413,10 @@ mode differ, in `tools/goldens-exit-divergences.txt`.
   invocation/buffer-generation guards prevent unrelated work from being
   reverted. Existing H commands keep their legacy behavior; mixed
   selections, strict-overlap geometry, internal paste and their undo/session
-  integration remain held. Ctrl-click still opens the menu, not definition.
+  integration remain held. Exact Ctrl-click in a document dispatches the
+  existing definition command at the clicked offset; Ctrl+Shift-click
+  and right-click keep the document menu. Outside documents, Ctrl-click
+  still opens the existing menu.
   Four command aliases provide the fallback: `:cursor-above`, `:cursor-below`,
   `:cursor-drop` (latest secondary), `:cursor-only` (primary only); dotted
   names retain C's previous-primary behavior. The Ctrl+Alt keys and
