@@ -9,7 +9,12 @@ Adopted so far: `escape-origin-I`, `escape-origin-W`, `escape-origin-B`,
 `cut-origin-I`, `copy-internal-paste`, `cut-internal-paste` and the five
 `selection-sgr-*` rows run in
 `tools/editing-row`'s full run (`--case selection-adopted-rows` alone), and
-the observer's `--self-test` in its `--selftest`. Every other row stays held.
+its observer's `--self-test` runs in `--selftest`. It also runs the six
+`ctrl-click-definition*` cases, their keyboard and menu controls, the
+mouse-gesture help, and the two enum-reference cases. The enum cases retain
+both the editor's request and the mock server's positive response, checking
+the clicked or keyboard-selected position before checking the picker.
+Other rows stay held.
 
 Run from any directory with an explicit binary, matching runtime, and a new
 output directory:
@@ -26,7 +31,7 @@ control or infrastructure failure. The JSON result, raw terminal bytes and
 child metrics remain in the output directory. A process exit of zero alone is
 not a contract pass. No real clipboard backend or network server is used.
 
-The 28 rows cover mode restoration from Insert/Word/Block, 16/256/truecolor
+The rows cover mode restoration from Insert/Word/Block, 16/256/truecolor
 selection visibility, the selection's SGR bytes under real terminal settings,
 copy/cut and internal paste without a system clipboard,
 insert-origin replacement, initial line selection, Alt-click cursors,
@@ -95,7 +100,8 @@ example, kitty's default Ctrl+Shift-click link action can consume the click.
 Terminal-generated selection bypasses and macOS secondary-click translation
 must be reported as observations, never assumed from an injected SGR sequence.
 
-The editor contract is Ctrl-click for definition, Ctrl+Shift+click for its
-context menu, and right-click for the same menu. SGR modifiers are Shift=4,
+The editor uses Ctrl+left-click for definition in documents and
+Ctrl+Shift+left-click or right-click for the menu. Ctrl+left-click still
+opens the existing menu outside documents. SGR modifiers are Shift=4,
 Alt/Meta=8 and Ctrl=16; Ctrl+Shift is 20. Standard SGR mouse has no Command/Super
 bit. Keyboard navigation remains the fallback when a terminal owns a gesture.

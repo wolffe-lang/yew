@@ -46,7 +46,7 @@ CASES = [
     'alt-click-add-cursor', 'ctrl-alt-down-I', 'ctrl-alt-up-I',
     'ctrl-alt-repeat-frontier', 'keyboard-definition-control',
     *DEFINITION_CASES, *MENU_CASES, 'references-enum-keyboard', 'references-enum-menu',
-    'ctrl-shift-duplicate-menu',
+    'mouse-gesture-help', 'ctrl-shift-duplicate-menu',
     'selection-sgr-ghostty', 'selection-sgr-ghostty-ssh', 'selection-sgr-256',
     'selection-sgr-console', 'selection-sgr-nocolor',
 ]
@@ -530,6 +530,15 @@ def contract(name,s):
         s.take('type-at-cursors',b'Z')
         require(s.body()=='Zalpha beta gamma' and s.body(1)=='Zsecond line','edit did not reach both independent carets')
         if name=='ctrl-alt-repeat-frontier':require(s.body(2)=='Zthird line','repeated add did not grow to third line')
+    elif name=='mouse-gesture-help':
+        s.take('open-keys-help', b':ed.keys\r')
+        if ' Keys ' not in s.screen():
+            raise Infra('keys picker control missing')
+        s.take('filter-mouse-gesture', b'Ctrl+Shift+left-click')
+        require(s.await_condition('await-mouse-help', lambda: 'Open the context menu' in s.screen()),
+                'mouse context gesture missing from key help')
+        s.take('accept-mouse-help', b'\r')
+        require('Open the context menu' in s.screen(), 'accept did not show the gesture')
     elif name=='ctrl-shift-duplicate-menu':
         s.selected()
         x,y=s.x+1,s.y+1
