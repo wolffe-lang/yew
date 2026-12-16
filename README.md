@@ -147,20 +147,21 @@ Builds and tests run on linux x86-64 and macOS arm64; on linux aarch64
 wolf builds no tier at the pin (wolf-lang#614) and CI asserts the refusal
 by name, as pelt does. The oracle builds everywhere.
 
-CI runs all Linux checks on every event. Scheduled runs at 09:37 UTC are
-Linux-only Monday through Saturday; Sunday's scheduled sweep also runs the
-full macOS port, eight unit shards, four fuzz families and advisory
-measurements. The schedule expression, not its possibly delayed delivery
-time, chooses the profile. Both scheduled profiles report failures through
-the nightly issue path; scheduled and manual runs are never auto-cancelled.
+An ordinary pull request runs both Linux ports and oracles, the Linux
+command-completion build and test, and shard 1 of the unit and checked-case
+suites. That smoke result is not the full gate. The `full-matrix` label runs
+all Linux shards and fuzz families, plus the full macOS matrix. Use the full
+matrix when a change needs coverage beyond the smoke set.
 
-An ordinary pull request retains the macOS oracle/release and hard
-command-completion harness builds. The `full-matrix` label restores every
-macOS leg, including port, units and fuzz. Manual `ci` dispatch defaults to
-`profile=full`; `profile=nightly` rehearses Linux-only selection at the
-chosen ref. The `legs` log and summary name the actual profile and selected
-macOS work. Rehearsal results are not evidence that absent macOS jobs ran.
-Trunk pushes retain their conservative same-tree evidence checks.
+Trunk pushes keep the full Linux set and the existing same-tree checks for
+macOS jobs. A running trunk push finishes; only the newest pending push is
+kept. Scheduled runs at 09:37 UTC run the full Linux set Monday through
+Saturday; Sunday also runs the full macOS matrix. The schedule expression,
+not delivery time, selects the profile. Either scheduled profile reports
+failures through the nightly issue path. Scheduled and manual runs are never
+superseded. Manual `ci` dispatch defaults to `profile=full`;
+`profile=nightly` rehearses the weekday Linux sweep. The `legs` log and
+summary name the selected profile and workload.
 
 CI reports the largest explicit wolf build's peak RSS, its native-tier
 maximum, the runner's total memory and the remaining nominal margin in each
