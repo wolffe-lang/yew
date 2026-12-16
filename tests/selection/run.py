@@ -29,6 +29,7 @@ from terminal import VT, sgr_events
 SEED = 'alpha beta gamma\nsecond line\nthird line\n'
 ENUM_SEED = (HERE/'enum-reference.lu').read_text()
 MENU_CASES = ('ctrl-shift-click-menu', 'right-click-menu', 'ctrl-click-tab-menu')
+NO_SERVER_CASES = ('ctrl-click-definition-no-server', 'keyboard-definition-no-server')
 DEFINITION_CASES = (
     'ctrl-click-definition', 'ctrl-click-definition-outside', 'ctrl-click-definition-dirty',
     'ctrl-click-definition-no-result', 'ctrl-click-definition-empty-row',
@@ -45,8 +46,8 @@ CASES = [
     'cut-origin-I', 'replace-typing-origin-I', 'h-selects-current-line',
     'alt-click-add-cursor', 'ctrl-alt-down-I', 'ctrl-alt-up-I',
     'ctrl-alt-repeat-frontier', 'keyboard-definition-control',
-    *DEFINITION_CASES, *MENU_CASES, 'references-enum-keyboard', 'references-enum-menu',
-    'mouse-gesture-help', 'ctrl-shift-duplicate-menu',
+    *DEFINITION_CASES, *MENU_CASES, 'keyboard-definition-no-server',
+    'references-enum-keyboard', 'references-enum-menu', 'mouse-gesture-help', 'ctrl-shift-duplicate-menu',
     'selection-sgr-ghostty', 'selection-sgr-ghostty-ssh', 'selection-sgr-256',
     'selection-sgr-console', 'selection-sgr-nocolor',
 ]
@@ -115,7 +116,7 @@ class Session:
         self.root = root
         root.mkdir(parents=True, exist_ok=False)
         self.has_server = (case in (*DEFINITION_CASES, *MENU_CASES, 'keyboard-definition-control')
-                           or case.startswith('references-enum-')) and case != 'ctrl-click-definition-no-server'
+                           or case.startswith('references-enum-')) and case not in NO_SERVER_CASES
         self.enum = case.startswith('references-enum-')
         self.workspace = root/'project' if self.has_server else root
         if self.has_server:
@@ -125,7 +126,7 @@ class Session:
         self.file = self.workspace/('source.lu' if self.has_server or case.endswith('-no-server') else 'source.txt')
         self.file.write_text(ENUM_SEED if self.enum else SEED)
         path = str(root/'bin')
-        if case != 'ctrl-click-definition-no-server':
+        if case not in NO_SERVER_CASES:
             path += ':/usr/bin:/bin'
         env = {'PATH': path, 'HOME': str(root/'home'),
                'XDG_CONFIG_HOME': str(root/'home'/'config'),
@@ -365,10 +366,23 @@ def navigation_contract(name, s):
         require(not menu_visible() and not s.request(method), 'empty row opened a menu or queried the old caret')
         require((s.vt.y, s.vt.x) == before, 'empty row moved the caret')
         return
-    if name == 'ctrl-click-definition-no-server':
-        s.click(16, line=1, col=2)
+    if name in NO_SERVER_CASES:
+        startup_error = 'wolf: No such file or directory'
+        if startup_error not in s.screen():
+            raise Infra('missing executable startup control absent')
+        # The sticky startup ERROR outranks the command's INFO. Dismiss it
+        # before checking the same command through either input route.
+        s.take('dismiss-startup-error', ESC)
+        if startup_error in s.screen():
+            raise Infra('startup error did not clear')
+        if name == 'ctrl-click-definition-no-server':
+            s.click(16, line=1, col=2)
+        else:
+            s.click(0, line=1, col=2)
+            s.take('definition-key', b'gd')
         require(not menu_visible(), 'definition with no server opened a menu')
         require('no ready LSP server' in s.screen(), 'definition did not report the missing server')
+        require(s.body() == 'alpha beta gamma', 'definition with no server changed documents')
         return
     if name == 'ctrl-click-definition-dirty':
         s.take('dirty-source', b'iomega ')
@@ -531,8 +545,8 @@ def contract(name,s):
         require(s.body()=='Zalpha beta gamma' and s.body(1)=='Zsecond line','edit did not reach both independent carets')
         if name=='ctrl-alt-repeat-frontier':require(s.body(2)=='Zthird line','repeated add did not grow to third line')
     elif name=='mouse-gesture-help':
-        s.take('open-keys-help', b':ed.keys\r')
-        if ' Keys ' not in s.screen():
+        s.take('open-keys-help', b'\x1b?')
+        if not s.await_condition('await-keys-picker', lambda: 'enter show the row' in s.screen()):
             raise Infra('keys picker control missing')
         s.take('filter-mouse-gesture', b'Ctrl+Shift+left-click')
         require(s.await_condition('await-mouse-help', lambda: 'Open the context menu' in s.screen()),
