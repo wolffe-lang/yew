@@ -149,9 +149,10 @@ by name, as pelt does. The oracle builds everywhere.
 
 An ordinary pull request runs both Linux ports and oracles, the Linux
 command-completion build and test, and shard 1 of the unit and checked-case
-suites. That smoke result is not the full gate. The `full-matrix` label runs
-all Linux shards and fuzz families, plus the full macOS matrix. Use the full
-matrix when a change needs coverage beyond the smoke set.
+suites. One macOS smoke also builds the native editor and demo and runs four
+sampled oracle campaigns. This smoke result is not the full gate. The
+`full-matrix` label runs all Linux shards and fuzz families and the full
+macOS matrix instead of the Mac smoke.
 
 Trunk pushes keep the full Linux set and the existing same-tree checks for
 macOS jobs. A running trunk push finishes; only the newest pending push is
