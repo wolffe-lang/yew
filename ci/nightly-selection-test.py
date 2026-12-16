@@ -100,6 +100,30 @@ def validate(text):
     ordinary_r, ordinary = plan("pull_request")
     labelled_r, labelled = plan("pull_request", labels="unrelated,full-matrix")
     near_r, near = plan("pull_request", labels="not-full-matrix,full-matrix-extra")
+    _, pushed = plan("push")
+    lg = block(text, "legs")
+    checks["pr-smoke-keeps-linux-gates"] = bool(linux_only(ordinary) and near == ordinary
+        and "fromJSON(needs.legs.outputs.matrix_port" in block(text, "port")
+        and "fromJSON(needs.legs.outputs.matrix_oracle" in block(text, "oracle")
+        and "contains(needs.legs.outputs.matrix_oracle, 'ubuntu-24.04')" in block(text, "oracle-cmdcomp")
+        and "tools/run-perf-cmdcomp --build-only" in block(text, "oracle-cmdcomp"))
+    checks["pr-smoke-one-unit-one-checked-no-fuzz"] = bool(ordinary
+        and ordinary.get("unit_shards") == [1] and ordinary.get("checked_shards") == [1]
+        and ordinary.get("linux_fuzz") is False)
+    checks["pr-smoke-wired-to-job-selection"] = (
+        all(f"      {key}: ${{{{ steps.legs.outputs.{key} }}}}" in lg
+            for key in ("unit_shards", "checked_shards", "linux_fuzz"))
+        and "shard: ${{ fromJSON(needs.legs.outputs.unit_shards || '[]') }}" in block(text, "unit")
+        and "shard: ${{ fromJSON(needs.legs.outputs.checked_shards || '[]') }}" in block(text, "checked-cases")
+        and "    if: ${{ needs.legs.outputs.linux_fuzz == 'true' }}" in block(text, "fuzz"))
+    checks["full-linux-fanout-on-label-trunk-schedule-and-dispatch"] = all(
+        d and d.get("unit_shards") == list(range(1, 9)) and d.get("checked_shards") == list(range(1, 17))
+        and d.get("linux_fuzz") is True for d in (labelled, pushed, nightly, weekly, default, dispatched, preview))
+    checks["trunk-coalesces-pending-without-cancelling-running"] = (
+        "  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.head_ref) || "
+        "github.event_name == 'push' && 'ci-push-trunk' || format('ci-{0}-{1}', github.event_name, github.run_id) }}\n" in text
+        and "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n" in text
+        and "  push:\n    branches: [trunk]\n" in text)
     checks["nightly-plan-no-hosted-macos"] = linux_only(nightly)
     crons = re.findall(r'^\s+- cron: [\'"]([^\'"]+)[\'"]\s*$', text, re.M)
     checks["weekly-full-restores-macos"] = crons == [WEEKDAY, SUNDAY] and full(weekly)
