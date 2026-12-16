@@ -30,6 +30,7 @@ SEED = 'alpha beta gamma\nsecond line\nthird line\n'
 ENUM_SEED = (HERE/'enum-reference.lu').read_text()
 MENU_CASES = ('ctrl-shift-click-menu', 'right-click-menu', 'ctrl-click-tab-menu')
 NO_SERVER_CASES = ('ctrl-click-definition-no-server', 'keyboard-definition-no-server')
+ACK_FRAME_CASES = ('cut-internal-paste', 'right-click-menu')
 DEFINITION_CASES = (
     'ctrl-click-definition', 'ctrl-click-definition-outside', 'ctrl-click-definition-dirty',
     'ctrl-click-definition-no-result', 'ctrl-click-definition-empty-row',
@@ -114,6 +115,7 @@ class Infra(Exception):
 class Session:
     def __init__(self, binary, runtime, root, colors='256', terminal=None, case=''):
         self.root = root
+        self.ack_frames = case in ACK_FRAME_CASES
         root.mkdir(parents=True, exist_ok=False)
         self.has_server = (case in (*DEFINITION_CASES, *MENU_CASES, 'keyboard-definition-control')
                            or case.startswith('references-enum-')) and case not in NO_SERVER_CASES
@@ -168,8 +170,10 @@ class Session:
         try:
             self.take('startup', seconds=2)
             marker = 'enum Choice' if self.enum else 'alpha beta gamma'
+            if not self.frame_ready('await-startup', lambda: self.mode('L') and marker in self.screen()):
+                raise Infra('startup/fixture control missing')
             hits = [(y,r.index(marker)) for y,r in enumerate(self.vt.rows()) if marker in r]
-            if len(hits) != 1 or not self.mode('L'):
+            if len(hits) != 1:
                 raise Infra('startup/fixture control missing')
             self.y, self.x = hits[0]
         except (Infra, OSError, ValueError, IndexError) as error:
@@ -252,6 +256,14 @@ class Session:
             self.take(label, seconds=.15)
         return predicate()
 
+    def frame_ready(self, label, predicate):
+        # These two interactive rows send a second gesture only after the
+        # first has painted. Expiration still fails the original predicate.
+        return self.await_condition(label, predicate, seconds=2) if self.ack_frames else predicate()
+
+    def document_menu(self):
+        return all(item in self.screen() for item in ('Cut', 'Copy', 'Paste'))
+
     def request(self, method):
         return [r for r in self.lsp_requests() if r.get('method') == method]
 
@@ -265,18 +277,21 @@ class Session:
 
     def selected(self):
         self.take('insert',b'i')
-        if not self.mode('I'):
+        if not self.frame_ready('await-insert', lambda: self.mode('I')):
             raise Infra('insert mode control missing')
         self.take('select',SHIFT_RIGHT*5)
-        if not self.mode('H') or '1:6' not in self.vt.rows()[23]:
+        if not self.frame_ready('await-selection', lambda: self.mode('H') and '1:6' in self.vt.rows()[23]):
             raise Infra('selection state control missing')
 
     def normalize_insert(self):
         self.take('escape-one',ESC,.35)
-        self.take('escape-two',ESC,.35)
-        if not self.mode('L'):
+        if not self.ack_frames:
+            self.take('escape-two',ESC,.35)
+        if not self.frame_ready('await-line-mode', lambda: self.mode('L')):
             raise Infra('cannot normalize to line mode')
         self.take('insert-again',b'i')
+        if self.ack_frames and not self.frame_ready('await-reenter-insert', lambda: self.mode('I')):
+            raise Infra('could not reenter Insert')
 
     def lsp_messages(self, name):
         path = self.root/name
@@ -289,6 +304,15 @@ class Session:
     def lsp_requests(self):
         return self.lsp_messages('lsp.jsonl')
 
+    def quit_from_frame(self):
+        self.take('quit-leave-overlay', ESC, .12)
+        if not self.frame_ready('await-quit-line', lambda: self.mode('L') and not self.document_menu()):
+            raise Infra('quit did not reach Line mode without the menu')
+        self.take('quit-prompt', b':', .12)
+        if not self.frame_ready('await-quit-prompt', lambda: self.vt.rows()[23].startswith(':')):
+            raise Infra('quit command prompt did not paint')
+        self.take('quit-accept', b'q!\r', .12)
+
     def close(self):
         if self.status is not None:
             return
@@ -296,12 +320,15 @@ class Session:
         # send SIGHUP to a still-live child. Retain the raw status and wire.
         failure = None
         try:
-            for _ in range(3):
-                if self.eof:
-                    break
-                self.take('quit-escape',ESC,.2)
-            if not self.eof:
-                self.take('quit',b':q!\r',.7)
+            if self.ack_frames and not self.eof:
+                self.quit_from_frame()
+            else:
+                for _ in range(3):
+                    if self.eof:
+                        break
+                    self.take('quit-escape',ESC,.2)
+                if not self.eof:
+                    self.take('quit',b':q!\r',.7)
         except (Infra, OSError) as error:
             failure = error
         end = time.monotonic() + 5
@@ -313,7 +340,8 @@ class Session:
                 if time.monotonic() >= end:
                     os.kill(self.pid, signal.SIGKILL)
                     _, status, usage = os.wait4(self.pid, 0)
-                    failure = Infra('editor did not quit before the reap deadline')
+                    if failure is None:
+                        failure = Infra('editor did not quit before the reap deadline')
                     break
                 if self.eof or failure is not None:
                     time.sleep(.02)
@@ -342,7 +370,7 @@ def require(condition, detail):
 
 def navigation_contract(name, s):
     method = 'textDocument/definition'
-    menu_visible = lambda: all(x in s.screen() for x in ('Cut', 'Copy', 'Paste'))
+    menu_visible = s.document_menu
     if s.has_server:
         s.lsp_ready()
     if name in MENU_CASES:
@@ -354,7 +382,7 @@ def navigation_contract(name, s):
             require('New Tab' in s.screen(), 'Ctrl-click did not open the tab menu')
         else:
             s.click(20 if name == 'ctrl-shift-click-menu' else 2, line=1, col=2)
-            require(menu_visible(), 'document context menu missing')
+            require(s.frame_ready('await-document-menu', menu_visible), 'document context menu missing')
         require(not s.request(method), 'context gesture sent a definition request')
         return
     if name.startswith('references-enum-'):
@@ -514,7 +542,8 @@ def contract(name,s):
         else:
             cut=name.startswith('cut-')
             s.take('cut' if cut else 'copy',b'\x18' if cut else b'\x03')
-            if cut and s.body()!=' beta gamma':raise Infra('cut extent control missing')
+            if cut and not s.frame_ready('await-cut', lambda: s.body() == ' beta gamma'):
+                raise Infra('cut extent control missing')
             if name=='copy-retains-selection':
                 require(s.mode('H') and s.body()==SEED.splitlines()[0],'copy lost selection or changed text')
             elif name=='cut-origin-I':
@@ -524,7 +553,8 @@ def contract(name,s):
                 if not cut:s.take('end-of-line',b'\x05')
                 s.take('internal-paste',b'\x16')
                 expected=SEED.splitlines()[0] if cut else SEED.splitlines()[0]+'alpha'
-                require(s.body()==expected,'Ctrl-V did not paste internal register without backend')
+                require(s.frame_ready('await-internal-paste', lambda: s.body() == expected),
+                        'Ctrl-V did not paste internal register without backend')
     elif name=='h-selects-current-line':
         s.take('highlight',b'h')
         if not s.mode('H'):raise Infra('H control missing')
