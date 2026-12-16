@@ -1,0 +1,234 @@
+//! edit.state_worker — the one detached workspace snapshot writer.
+
+use std.signal
+use text
+
+pub const STATE_WIRE_MAX: int = 16777216
+
+const STATE_WIRE_LINE: int = 128
+
+const STATE_WIRE_PUMP: int = 65536
+
+const STATE_WRITE_READY: int = 4611686018427387904
+
+pub struct StateWorker {
+    enabled: bool,
+    slot: int,
+    to_child: int,
+    from_child: int,
+    ready: bool,
+    lost: bool,
+    retry: bool,
+    told: bool,
+    header: List[byte],
+    payload: List[byte],
+    at: int,
+    in_line: List[byte],
+}
+
+pub fn state_worker_new() -> StateWorker {
+    StateWorker {
+        enabled: false,
+        slot: -1,
+        to_child: -1,
+        from_child: -1,
+        ready: false,
+        lost: false,
+        retry: true,
+        told: false,
+        header: List[byte](),
+        payload: List[byte](),
+        at: 0,
+        in_line: List[byte](),
+    }
+}
+
+fn sw_close(fd: int) {
+    if fd >= 0 { fs_close(fd) else |_| {} }
+}
+
+fn sw_write_reply(gen: int, result: int) -> bool {
+    fs_write_chunk(1, "YWS1 A {gen} {result}\n".bytes()) else { return false }
+    true
+}
+
+fn sw_line() -> (int, str) {
+    var b = List[byte]()
+    while b.len < STATE_WIRE_LINE {
+        let part = fs_read_chunk(0, 1) else |e| match e {
+            eof => { return (if b.len == 0 then 0 else -1, "") },
+            io => { return (-1, "") },
+        }
+        if part.len != 1 { return (-1, "") }
+        if part[0] == 10 as byte {
+            let line = str_from_utf8(b) else { return (-1, "") }
+            return (1, line)
+        }
+        (mut b).push(part[0])
+    }
+    (-1, "")
+}
+
+// The helper has only request stdin, response stdout and lease FD 3. A
+// short or oversized frame never reaches the atomic writer.
+pub fn state_worker_main(path: str) -> int {
+    if !path.starts_with("/") || !path.ends_with("/state.fl") { return 2 }
+    let lease = fs_adopt(3) else { return 2 }
+    defer sw_close(lease)
+    if !sw_write_reply(0, 0) { return 2 }
+    var prior = 0
+    loop {
+        let (kind, line) = sw_line()
+        if kind == 0 { return 0 }
+        if kind != 1 { return 2 }
+        let words = line.split(" ")
+        if words.len != 4 || words[0] != "YWS1" || words[1] != "W" { return 2 }
+        let gen = words[2].to_int() else 0
+        let len = words[3].to_int() else 0
+        if gen <= prior || len <= 0 || len > STATE_WIRE_MAX { return 2 }
+        var body = List[byte]()
+        (mut body).reserve(len)
+        while body.len < len {
+            let n = len - body.len
+            let part = fs_read_chunk(
+                0,
+                if n < STATE_WIRE_PUMP then n else STATE_WIRE_PUMP,
+            ) else |e| match e {
+                eof => { return 0 },
+                io => { return 2 },
+            }
+            if part.len == 0 { return 0 }
+            for b in part { (mut body).push(b) }
+        }
+        // While a reply is outstanding the editor cannot send a second
+        // request. A readable stdin here means EOF (or a protocol error),
+        // so a queued request need not begin publishing after shutdown.
+        let (pending, _) = os_signal_wait_fds([0], signal.urgent(), 0) else { return 2 }
+        if pending == 0 { return 0 }
+        let saved = text.file_write_atomic_result(path, body, 384)
+        prior = gen
+        let result = if saved.error == text.SAVE_OK then 0 else if saved.committed then 2 else 1
+        if !sw_write_reply(gen, result) { return 0 }
+    }
+}
+
+pub fn state_worker_close_pipes(mut w: StateWorker) {
+    sw_close(w.to_child)
+    sw_close(w.from_child)
+    w.to_child = -1
+    w.from_child = -1
+    w.ready = false
+    w.header = List[byte]()
+    w.payload = List[byte]()
+    w.at = 0
+    w.in_line = List[byte]()
+}
+
+pub fn state_worker_spawn(mut w: StateWorker, path: str, lease: int) -> bool {
+    if w.slot >= 0 || lease < 0 || path.len == 0 { return false }
+    let exe = os_exe() else { return false }
+    let (req_r, req_w) = os_pipe() else { return false }
+    let (ack_r, ack_w) = os_pipe() else {
+        sw_close(req_r)
+        sw_close(req_w)
+        return false
+    }
+    var slot = -1
+    var prepared = true
+    fs_set_nonblock(req_w, true) else { prepared = false }
+    fs_set_nonblock(ack_r, true) else { prepared = false }
+    if prepared {
+        slot = os_spawn_session(
+            exe,
+            ["--yew-state-worker", path],
+            [0, req_r, 1, ack_w, 2, -1, 3, lease],
+            signal.broken_pipe(),
+        ) else -1
+    }
+    sw_close(req_r)
+    sw_close(ack_w)
+    if slot < 0 {
+        sw_close(req_w)
+        sw_close(ack_r)
+        return false
+    }
+    w.slot = slot
+    w.to_child = req_w
+    w.from_child = ack_r
+    w.ready = false
+    w.lost = false
+    true
+}
+
+pub fn state_worker_send(mut w: StateWorker, gen: int, take body: List[byte]) {
+    assert(w.ready && w.header.len == 0 && w.payload.len == 0, "workspace writer busy")
+    assert(body.len > 0 && body.len <= STATE_WIRE_MAX, "workspace writer frame exceeds bound")
+    w.header = "YWS1 W {gen} {body.len}\n".bytes()
+    w.payload = body
+    w.at = 0
+}
+
+// Writes never wait; at most one bounded slice is copied and sent per turn.
+pub fn state_worker_write(mut w: StateWorker) {
+    if w.to_child < 0 || w.payload.len == 0 { return }
+    let header = w.at < w.header.len
+    let at = if header then w.at else w.at - w.header.len
+    let total = if header then w.header.len else w.payload.len
+    let n = if total - at > STATE_WIRE_PUMP then STATE_WIRE_PUMP else total - at
+    region chunk {
+        let sent = fs_write_some(
+            w.to_child,
+            if header then w.header[at..at + n] else w.payload[at..at + n],
+        ) else |e| match e {
+            busy => { return },
+            invalid => { w.lost = true; return },
+            io => { w.lost = true; return },
+        }
+        w.at += sent
+    }
+    if w.at == w.header.len + w.payload.len {
+        w.header = List[byte]()
+        w.payload = List[byte]()
+        w.at = 0
+    }
+}
+
+// Answers (received, generation, result). Only the helper can write this
+// pipe. Drain a complete bounded reply before acting on a later EOF.
+pub fn state_worker_read(mut w: StateWorker) -> (bool, int, int) {
+    if w.from_child < 0 { return (false, 0, 0) }
+    let (ready, _) = os_signal_wait_fds([w.from_child], signal.urgent(), 0) else (-1, 0)
+    if ready != 0 { return (false, 0, 0) }
+    let got = fs_read_chunk(w.from_child, STATE_WIRE_LINE - w.in_line.len) else {
+        w.lost = true
+        return (false, 0, 0)
+    }
+    if got.len == 0 { w.lost = true; return (false, 0, 0) }
+    for b in got { (mut w.in_line).push(b) }
+    let last = w.in_line.len - 1
+    if w.in_line[last] != 10 as byte {
+        if w.in_line.len >= STATE_WIRE_LINE { w.lost = true }
+        return (false, 0, 0)
+    }
+    let line = str_from_utf8(w.in_line[0..last]) else ""
+    w.in_line = List[byte]()
+    let fields = line.split(" ")
+    if fields.len != 4 || fields[0] != "YWS1" || fields[1] != "A" {
+        w.lost = true
+        return (false, 0, 0)
+    }
+    let gen = fields[2].to_int() else -1
+    let result = fields[3].to_int() else -1
+    if gen < 0 || result < 0 || result > 2 {
+        w.lost = true
+        return (false, 0, 0)
+    }
+    (true, gen, result)
+}
+
+pub fn state_worker_watch(w: StateWorker, mut fds: List[int]) {
+    if w.from_child >= 0 { (mut fds).push(w.from_child) }
+    if w.to_child >= 0 && w.payload.len != 0 {
+        (mut fds).push(w.to_child + STATE_WRITE_READY)
+    }
+}
