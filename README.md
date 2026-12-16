@@ -342,9 +342,10 @@ whether a desktop intercepted it.
 clicked symbol's definition when the language server can find it. `g d`
 in Line mode searches at the caret. Ctrl+Shift+left-click and right-click
 open the context menu, which also offers Go to Definition. Ctrl+left-click
-outside a document still opens the context menu. A terminal may keep a
-mouse gesture for itself; these actions require the corresponding mouse
-report to reach yew.
+outside a document still opens the context menu. If a terminal on macOS
+reports a physical Ctrl+click as a right-click, yew opens the context menu;
+use `g d` to jump to the definition. These gestures act on the mouse
+report that reaches yew.
 
 **Several carets move together.** While more than one caret is active, every
 motion moves every caret: the arrows, the word and line motions, Home and
