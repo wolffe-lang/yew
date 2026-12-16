@@ -7,6 +7,7 @@ There is no xfail conversion. --self-test judges the observer, not the editor.
 Use the repository runtime and a binary built from its unchanged source tree.
 """
 import argparse
+import errno
 import fcntl
 import json
 import os
@@ -106,13 +107,15 @@ class Session:
     def __init__(self, binary, runtime, root, colors='256', lsp=False, terminal=None):
         self.root = root
         root.mkdir(parents=True, exist_ok=False)
-        (root/'home').mkdir()
-        (root/'bin').mkdir()
+        for name in ('home', 'bin', 'tmp'):
+            (root/name).mkdir()
         self.file = root/('source.lu' if lsp else 'source.txt')
         self.file.write_text(SEED)
         env = {'PATH': str(root/'bin')+':/usr/bin:/bin', 'HOME': str(root/'home'),
                'XDG_CONFIG_HOME': str(root/'home'/'config'),
-               'XDG_STATE_HOME': str(root/'home'/'state'), 'SHELL': '/bin/sh',
+               'XDG_STATE_HOME': str(root/'home'/'state'),
+               'XDG_CACHE_HOME': str(root/'home'/'cache'), 'TMPDIR': str(root/'tmp'),
+               'SHELL': '/bin/sh', 'YEW_LOG': str(root/'yew.log'),
                'TERM': 'xterm-256color', 'LANG': 'C.UTF-8',
                'YEW_COLORS': colors, 'YEW_RUNTIME_DIR': str(runtime),
                'YEW_CLIPBOARD': 'none', 'YEW_OSC52': 'off'}
@@ -129,23 +132,26 @@ class Session:
             env['SELECTION_LSP_TARGET'] = target.as_uri()
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack('HHHH',24,80,0,0))
             os.chdir(root)
             os.execve(str(binary), [str(binary), '--no-workspace-config', str(self.file)], env)
         (root/'pid').write_text(str(self.pid)+'\n')
-        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack('HHHH',24,80,0,0))
         self.vt, self.raw, self.counter = VT(), bytearray(), 0
         self.eof = False
         self.rss_peak = 0
         self.last_rss = 0
         self.status = None
-        self.take('startup', seconds=2)
         try:
+            self.take('startup', seconds=2)
             hits = [(y,r.index('alpha beta gamma')) for y,r in enumerate(self.vt.rows()) if 'alpha beta gamma' in r]
             if len(hits) != 1 or not self.mode('L'):
                 raise Infra('startup/fixture control missing')
             self.y, self.x = hits[0]
-        except BaseException:
-            self.close()
+        except (Infra, OSError, ValueError, IndexError) as error:
+            try:
+                self.close()
+            except (Infra, OSError, ValueError, IndexError) as cleanup:
+                raise Infra(f'{error}; cleanup: {cleanup}') from error
             raise
 
     def mode(self, mode):
@@ -188,7 +194,9 @@ class Session:
             if ready:
                 try:
                     b=os.read(self.fd,65536)
-                except OSError:
+                except OSError as error:
+                    if error.errno != errno.EIO:  # Linux PTY master EOF.
+                        raise
                     self.eof=True
                     break
                 if not b:
@@ -230,22 +238,47 @@ class Session:
     def close(self):
         if self.status is not None:
             return
-        # Quit through the PTY, including from a context menu or insert selection.
-        if not self.eof:
-            for n in range(3):
-                self.take('quit-escape',ESC,.2)
+        # Keep the master open until the editor exits; closing it first can
+        # send SIGHUP to a still-live child. Retain the raw status and wire.
+        failure = None
+        try:
+            for _ in range(3):
                 if self.eof:
                     break
+                self.take('quit-escape',ESC,.2)
             if not self.eof:
                 self.take('quit',b':q!\r',.7)
-        os.close(self.fd)
-        _,status,usage=os.wait4(self.pid,0)
+        except (Infra, OSError) as error:
+            failure = error
+        end = time.monotonic() + 5
+        try:
+            while True:
+                pid, status, usage = os.wait4(self.pid, os.WNOHANG)
+                if pid:
+                    break
+                if time.monotonic() >= end:
+                    os.kill(self.pid, signal.SIGKILL)
+                    _, status, usage = os.wait4(self.pid, 0)
+                    failure = Infra('editor did not quit before the reap deadline')
+                    break
+                if self.eof or failure is not None:
+                    time.sleep(.02)
+                else:
+                    try:
+                        self.take('quit-drain', seconds=.1)
+                    except (Infra, OSError) as error:
+                        failure = error
+        finally:
+            os.close(self.fd)
         self.status=status
         (self.root/'full.bin').write_bytes(self.raw)
         (self.root/'metrics.json').write_text(json.dumps({'pid':self.pid,'status':status,
-            'rss_peak_kib':self.rss_peak,'cpu_seconds':usage.ru_utime+usage.ru_stime},indent=2))
+            'exit_code':os.waitstatus_to_exitcode(status), 'rss_peak_kib':self.rss_peak,
+            'cpu_seconds':usage.ru_utime+usage.ru_stime},indent=2))
+        if failure is not None:
+            raise failure
         if status:
-            raise Infra('child exit status '+str(status))
+            raise Infra(f'child exit {os.waitstatus_to_exitcode(status)} (wait status {status})')
 
 
 def require(condition, detail):
