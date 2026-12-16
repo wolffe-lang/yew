@@ -16,6 +16,27 @@ import time
 
 repo = Path(__file__).resolve().parents[2]
 VT = runpy.run_path(str(repo/'tests/selection/terminal.py'))['VT']
+
+
+def scratch_active(vt):
+    rows = vt.rows()
+    return 'untitled' in rows[0] and '[no name]' in rows[23]
+
+
+def screen_selftest(path):
+    data = Path(path).read_bytes()
+    first = data.index(b'\x1b[?25h') + len(b'\x1b[?25h')
+    before, after = VT(), VT()
+    before.feed(data[:first])
+    after.feed(data)
+    assert not scratch_active(before) and scratch_active(after), (before.rows(), after.rows())
+    assert 'untitled' not in after.rows()[23], 'fixture no longer distinguishes the two labels'
+    print('PASS workspace-scratch-frame-from-recorded-terminal', flush=True)
+
+
+if sys.argv[1:2] == ['--screen-selftest']:
+    screen_selftest(sys.argv[2])
+    sys.exit(0)
 binary, shim, root = [Path(value).resolve() for value in sys.argv[1:]]
 root.mkdir(parents=True, exist_ok=False)
 for name in ('home','tmp','work'):
@@ -84,7 +105,8 @@ class Editor:
     def close(self):
         try:
             if not self.eof:
-                self.send(b'\x1b')
+                if not self.mode('L'):
+                    self.send(b'\x1b')
                 if self.wait(lambda: self.mode('L'), 1):
                     self.send(b':')
                     if self.wait(lambda: self.vt.rows()[23].startswith(':'), 1):
@@ -113,7 +135,7 @@ def run():
     try:
         assert s.wait(lambda: s.mode('L') and 'saved fixture' in s.vt.rows()[1]), 'source startup missing'
         s.send(b'tt')
-        assert s.wait(lambda: 'untitled' in s.vt.rows()[23]), 'new scratch tab missing'
+        assert s.wait(lambda: s.mode('L') and scratch_active(s.vt)), 'new scratch tab missing'
         s.send(b'i')
         assert s.wait(lambda: s.mode('I')), 'scratch Insert not armed'
         assert s.wait(lambda: held.is_file() and held.stat().st_size > 0, 5), 'state temp sync was never held'
