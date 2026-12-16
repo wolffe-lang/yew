@@ -370,11 +370,8 @@ def navigation_contract(name, s):
         startup_error = 'wolf: No such file or directory'
         if startup_error not in s.screen():
             raise Infra('missing executable startup control absent')
-        # The sticky startup ERROR outranks the command's INFO. Dismiss it
-        # before checking the same command through either input route.
-        s.take('dismiss-startup-error', ESC)
-        if startup_error in s.screen():
-            raise Infra('startup error did not clear')
+        # Both gestures start with the same sticky startup error on screen.
+        # A new command must be able to show its own refusal.
         if name == 'ctrl-click-definition-no-server':
             s.click(16, line=1, col=2)
         else:
