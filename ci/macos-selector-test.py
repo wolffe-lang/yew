@@ -27,6 +27,7 @@ labelled = plan('pull_request', 'full-matrix')
 night = plan('schedule')
 dispatch = plan('workflow_dispatch')
 checks = {
+    'yew-macos-smoke-selected-on-ordinary-pr': ordinary.get('macos_smoke') is True,
     'yew-perf-selector-ordinary-pr': ordinary['macos_perf'] is False,
     'yew-perf-selector-opt-in-pr': labelled['macos_perf'] is True,
     'yew-perf-selector-weekly-dispatch': night['macos_perf'] is True and dispatch['macos_perf'] is True,
