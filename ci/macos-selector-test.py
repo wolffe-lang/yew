@@ -26,10 +26,10 @@ def campaign_commands(job):
     """Read the selected oracle campaign commands in workflow order."""
     campaigns = []
     for step in re.split(r'^      - name: ', block(job), flags=re.M)[1:]:
-        match = re.match(r'goldens, campaign (01|03|04|07)(?=[ \'])', step)
+        match = re.match(r"goldens, campaign (01|03|04|07)(?: \(| on the native tier |'s recorder,)", step)
         if match:
             body = step.partition('        run: |\n')[2]
-            commands = [line.strip() for line in body.splitlines()
+            commands = [line.rstrip() for line in body.splitlines()
                         if line.strip() and not line.lstrip().startswith('#')]
             campaigns.append((match[1], commands))
     return campaigns
