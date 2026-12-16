@@ -141,7 +141,7 @@ def validate(text):
     wanted = ((nightly_r, "schedule", "nightly", "false", "none"),
               (weekly_r, "schedule", "full", "false", "all"),
               (labelled_r, "pull_request", "full", "true", "all"),
-              (ordinary_r, "pull_request", "smoke", "false", "none"),
+              (ordinary_r, "pull_request", "smoke", "false", "smoke"),
               (default_r, "workflow_dispatch", "full", "false", "all"),
               (preview_r, "workflow_dispatch", "nightly", "false", "none"))
     checks["nightly-profile-summary"] = all(

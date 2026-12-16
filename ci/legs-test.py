@@ -4,7 +4,7 @@
     ci/legs-test.py
 
   L1  the legs by event: an ordinary pull request runs the Linux smoke
-      set. A trunk push keeps the full Linux set, the Mac oracle and Mac
+      set and the native macOS smoke. A trunk push keeps the full Linux set, the Mac oracle and Mac
       fuzz and performance jobs. Sunday and a full dispatch run every leg;
       an unknown event keeps its prior selection; no event is a usage error.
   L2  the ordinary pull request leaves the macOS port and oracle legs;
@@ -109,12 +109,12 @@ BEFORE = {
 # The full Linux work stays on pushes and sweeps. The PR smoke uses shard
 # 1 of the original partitions, not a new one-shard partition.
 LINUX_ALL = {"unit_shards": list(range(1, 9)), "checked_shards": list(range(1, 17)), "linux_fuzz": True}
-BEFORE.update(LINUX_ALL, macos_fuzz=True, macos_perf=True)
+BEFORE.update(LINUX_ALL, macos_fuzz=True, macos_perf=True, macos_smoke=False)
 MERGE = dict(LINUX_ALL, matrix_port=[BEFORE["matrix_port"][0], BEFORE["matrix_port"][2]],
-             matrix_oracle=BEFORE["matrix_oracle"], macos_fuzz=False, macos_perf=False)
+             matrix_oracle=BEFORE["matrix_oracle"], macos_fuzz=False, macos_perf=False, macos_smoke=False)
 PUSH = dict(MERGE, macos_fuzz=True, macos_perf=True)
 SMOKE = dict(MERGE, matrix_oracle=[l for l in MERGE["matrix_oracle"] if l["os"] != M],
-             unit_shards=[1], checked_shards=[1], linux_fuzz=False)
+             unit_shards=[1], checked_shards=[1], linux_fuzz=False, macos_smoke=True)
 MOVED = {"matrix_port": [BEFORE["matrix_port"][1]], "matrix_oracle": [BEFORE["matrix_oracle"][1]]}
 
 
@@ -168,7 +168,7 @@ say(night == BEFORE, "L3 the Sunday sweep runs exactly the original full legs: %
 # --- L4 the wiring -----------------------------------------------------------------
 wf = open(WORKFLOW, encoding="utf-8").read()
 JOBS = re.findall(r"^  ([A-Za-z0-9_-]+):\s*$", wf[wf.index("\njobs:\n"):], re.M)
-say(JOBS == ["legs", "port", "unit", "macos-unit", "fuzz", "checked-cases", "oracle", "oracle-cmdcomp", "macos-cmdcomp", "macos-fuzz", "macos-perf", "nightly-red"], "L4 the jobs: %s" % " ".join(JOBS))
+say(JOBS == ["legs", "port", "unit", "macos-unit", "fuzz", "checked-cases", "oracle", "oracle-cmdcomp", "macos-cmdcomp", "macos-fuzz", "macos-perf", "macos-smoke", "nightly-red"], "L4 the jobs: %s" % " ".join(JOBS))
 blocks = {}
 for j in JOBS:
     m = re.search(r"^  %s:\s*\n(.*?)(?=^  [A-Za-z0-9_-]+:\s*$|\Z)" % re.escape(j), wf, re.M | re.S)

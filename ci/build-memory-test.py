@@ -330,8 +330,9 @@ def no_build_families(work):
 
 
 WORKFLOWS = {
-    # The CI fingerprint includes the PR smoke selectors and trunk grouping.
-    ".github/workflows/ci.yml": "b4bceb8636d7cc4bf81ad0c0c9b07e23e8771013de7d4c8719ce23999833a217",
+    # The CI fingerprint includes the PR smoke selectors, the native Mac
+    # smoke job (which has no memory report), and trunk grouping.
+    ".github/workflows/ci.yml": "147db4bf1a5a6c1b725b9e0a64bb11eb385f486b987f970601d721a307bdc71c",
     ".github/workflows/toyvm.yml": "dd36e8c9db62dfe80a252f6a064524b528762d0a48646984fbca54a7d70dd89f",
     ".github/workflows/float-hosts.yml": "8cf81c1fa1b90dd0b994ab270e4f3d5f6d279955219ed09aae7ef6aab34f9efb",
 }
