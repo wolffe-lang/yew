@@ -50,7 +50,9 @@ mark = b'workspaceAutosaveInput'
 
 
 class Editor:
-    def __init__(self):
+    def __init__(self, label=''):
+        self.artifacts = root/label
+        self.artifacts.mkdir(exist_ok=True)
         self.raw = bytearray()
         self.inputs = bytearray()
         self.vt, self.eof, self.status = VT(), False, None
@@ -63,7 +65,9 @@ class Editor:
                        XDG_CACHE_HOME=str(root/'home/cache'), TERM='xterm-256color', LANG='C.UTF-8',
                        SHELL='/bin/sh', YEW_LOG=str(root/'yew.log'), YEW_RUNTIME_DIR=str(repo/'runtime'),
                        YEW_CLIPBOARD='none', YEW_OSC52='off', LD_PRELOAD=str(shim),
-                       YEW_AUTOSAVE_GATE_HELD=str(held), YEW_AUTOSAVE_GATE_RELEASE=str(release))
+                       YEW_AUTOSAVE_GATE_HELD=str(held), YEW_AUTOSAVE_GATE_RELEASE=str(release),
+                       YEW_AUTOSAVE_GATE_EVENTS=str(root/'sync-events'),
+                       YEW_AUTOSAVE_GATE_ENOSPC=str(root/'enospc'))
             os.execve(str(binary), [str(binary), '--no-workspace-config', str(source)], env)
 
     def send(self, keys):
@@ -125,8 +129,8 @@ class Editor:
             return os.waitstatus_to_exitcode(self.status)
         finally:
             os.close(self.fd)
-            (root/'terminal.raw').write_bytes(self.raw)
-            (root/'input.raw').write_bytes(self.inputs)
+            (self.artifacts/'terminal.raw').write_bytes(self.raw)
+            (self.artifacts/'input.raw').write_bytes(self.inputs)
 
 
 def run():
