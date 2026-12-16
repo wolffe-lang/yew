@@ -350,6 +350,7 @@ SLOWEST = {
     ("macos-fuzz", "against-c-3"): 61,    # fuzz_panes
     ("macos-fuzz", "against-c-4"): 57.6,  # fuzz_groups 56.8 and the C build
     ("macos-perf", "editor"): 32, ("macos-perf", "components"): 7,
+    ("macos-smoke", None): 15.2,  # Native smoke, run 49473049533.
     ("nightly-red", None): 1,
 }
 
