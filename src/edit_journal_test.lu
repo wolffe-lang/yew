@@ -2,9 +2,12 @@
 //! Exercise journal ownership and failed edits through the command dispatcher.
 
 use edit
+use fl
+use std.fs
 use term
 use text
 use util
+use ws
 
 fn invoke(mut ed: edit.Ed, name: str, arg: str) -> int {
     let id = edit.cmd_lookup(ed.reg, name)
@@ -80,7 +83,7 @@ fn alias(mut ed: edit.Ed, root: str, n: int) -> bool {
     assert(status == edit.CMD_OK && ed.journals.paths.len == 0)
     assert(type_one(mut ed, "Y") == edit.CMD_OK)
     let again = show(mut ed, "./{name}")
-    ed.bufs[b].path == "{root}/{name}" &&
+    ed.bufs[b].path == name &&
         again == b &&
         type_one(mut ed, "Z") == edit.CMD_OK &&
         body(ed, b) == "XYZ" &&
@@ -359,8 +362,172 @@ fn kept_spelling(mut ed: edit.Ed, root: str) -> bool {
         disk("new") == "<missing>"
 }
 
+// The buffer's name is the spelling it was opened or saved under, for
+// display; identity, the bytes written and the workspace state use the
+// resolved file.
+
+fn layout(mut ed: edit.Ed) {
+    edit.layout_compute(mut ed, ed.pane_root, edit.rect(0, 0, 80, 24))
+}
+
+// `path` in a new tab, switched to; answers the tab.
+fn open_tab(mut ed: edit.Ed, path: str) -> int {
+    let t = edit.tab_open(mut ed, path)
+    assert(t >= 0, "open {path}")
+    edit.tab_switch(mut ed, t)
+    t
+}
+
+// What Fletch's `buf.path` answers for the current buffer.
+fn fl_path(mut ed: edit.Ed) -> str {
+    let _ = edit.fl_runtime_init(mut ed)
+    let origin = fl.fl_origin_new(fl.FL_ORIGIN_CONFIG, fl.FL_CAP_ALL)
+    let (status, v) = edit.fl_eval_source(
+        mut ed,
+        "import buf; return buf.current().path()".bytes(),
+        "journal-test.fl",
+        origin,
+        false,
+    )
+    if status != edit.CMD_OK || v.t != fl.FL_STR { return "<none>" }
+    let bytes = copy ed.flrt.vms[0].gc.slots[fl.fl_obj_index(ed.flrt.vms[0], v)].bytes
+    str_from_utf8(bytes) else "<invalid>"
+}
+
+fn linked(root: str) -> bool {
+    fs_create_dir_mode("{root}/real", 448) else { return false }
+    fs.symlink("real", "{root}/link") else |_| { return false }
+    true
+}
+
+// 29: a missing file opened as `new`, typed into and saved, keeps that name.
+fn saved_spelling(mut ed: edit.Ed, root: str) -> bool {
+    layout(mut ed)
+    let t = open_tab(mut ed, "new")
+    let b = edit.ed_doc(ed)
+    if type_one(mut ed, "X") != edit.CMD_OK || edit.ed_file_save(mut ed, false) != edit.CMD_OK {
+        return false
+    }
+    if type_one(mut ed, "Y") != edit.CMD_OK { return false }
+    ed.bufs[b].path == "new" &&
+        edit.tab_display_path(ed.tabs[t]) == "new" &&
+        edit.ws_file_buf(mut ed, "./new") == b &&
+        edit.ws_file_buf(mut ed, "{root}/new") == b &&
+        edit.tab_find_by_path(ed, "./new") == t &&
+        edit.tab_find_by_path(ed, "{root}/new") == t &&
+        ed.journals.paths.len == 1 &&
+        disk("new") == "X"
+}
+
+// 30: Save As a relative `copy` from a file opened by its absolute name.
+fn save_as_spelling(mut ed: edit.Ed, root: str) -> bool {
+    layout(mut ed)
+    let t = open_tab(mut ed, "{root}/a")
+    let b = edit.ed_doc(ed)
+    if edit.ed_file_write_to(mut ed, "copy", false) != edit.CMD_OK { return false }
+    ed.bufs[b].path == "copy" &&
+        fl_path(mut ed) == "copy" &&
+        edit.tab_display_path(ed.tabs[t]) == "copy" &&
+        show(mut ed, "./copy") == b &&
+        disk("copy") == "abc"
+}
+
+// 31: after Save As `copy` the working directory moves; the next `:w`
+// still writes the file that was saved, and the name stays `copy`.
+fn moved_cwd(mut ed: edit.Ed, root: str) -> bool {
+    layout(mut ed)
+    let _ = open_tab(mut ed, "{root}/a")
+    let b = edit.ed_doc(ed)
+    if edit.ed_file_write_to(mut ed, "copy", false) != edit.CMD_OK { return false }
+    fs_create_dir_mode("{root}/elsewhere", 448) else { return false }
+    os_chdir("{root}/elsewhere") else { return false }
+    let saved = type_one(mut ed, "Z") == edit.CMD_OK &&
+        edit.ed_file_save(mut ed, false) == edit.CMD_OK
+    saved &&
+        ed.bufs[b].path == "copy" &&
+        disk("{root}/copy") == "Zabc" &&
+        disk("{root}/elsewhere/copy") == "<missing>" &&
+        disk("{root}/a") == "abc"
+}
+
+// 32: a file opened through a linked directory, as a server's location
+// opens it, keeps that spelling after `:w`; the bytes reach the target and
+// the link stays a link.
+fn linked_dir(mut ed: edit.Ed, root: str) -> bool {
+    if !linked(root) { return false }
+    fs_write_bytes("{root}/real/f", "abc".bytes()) else { return false }
+    let b = edit.ws_file_buf(mut ed, "link/f")
+    if b < 0 || edit.buf_hydrate(mut ed, b) != 0 { return false }
+    edit.ed_show_buffer(mut ed, b)
+    if type_one(mut ed, "X") != edit.CMD_OK || edit.ed_file_save(mut ed, false) != edit.CMD_OK {
+        return false
+    }
+    let target = fs_read_link("{root}/link") else { return false }
+    let still = str_from_utf8(target) else ""
+    ed.bufs[b].path == "link/f" && disk("{root}/real/f") == "Xabc" && still == "real"
+}
+
+// 33: a missing name through a linked directory keeps the typed name as
+// its tab's name (C); the resolved name still finds the tab and buffer.
+fn missing_tab_name(mut ed: edit.Ed, root: str) -> bool {
+    if !linked(root) { return false }
+    layout(mut ed)
+    let typed = "{root}/link/missing"
+    let t = edit.tab_open(mut ed, typed)
+    if t < 0 { return false }
+    let b = edit.ed_buf_index(ed, ed.tabs[t].buffer_id)
+    ed.tabs[t].path == typed &&
+        edit.tab_find_by_path(ed, typed) == t &&
+        edit.tab_find_by_path(ed, "{root}/real/missing") == t &&
+        edit.ws_file_buf(mut ed, "{root}/real/missing") == b &&
+        disk(typed) == "<missing>"
+}
+
+// 34: the workspace state of an editor that saved a relative `copy`,
+// applied from another working directory, reopens that same file once.
+fn state_from_elsewhere(mut ed: edit.Ed, root: str) -> bool {
+    layout(mut ed)
+    let _ = open_tab(mut ed, "{root}/a")
+    if type_one(mut ed, "X") != edit.CMD_OK ||
+        edit.ed_file_write_to(mut ed, "copy", false) != edit.CMD_OK {
+        return false
+    }
+    let state = edit.state_emit_at(ed, 0)
+    fs_create_dir_mode("{root}/elsewhere", 448) else { return false }
+    os_chdir("{root}/elsewhere") else { return false }
+    var r = edit.ed_new()
+    r.ws_dir = root
+    edit.ed_open_scratch(mut r)
+    layout(mut r)
+    if !ws.ws_key(mut r.state.key, root) || !ws.ws_ensure_dir(mut r.state.key) { return false }
+    r.state.ready = true
+    r.state.writer = true
+    if edit.state_apply(mut r, state) == edit.WS_RECOVERED { return false }
+    var tabs = 0, ti = -1, files = 0
+    for i in 0..r.tabs.len { if r.tabs[i].has_path { tabs += 1; ti = i } }
+    for i in 0..r.bufs.len { if r.bufs[i].has_path { files += 1 } }
+    if tabs != 1 || files != 1 { return false }
+    edit.tab_switch(mut r, ti)
+    let ok = text.file_same_identity(r.tabs[ti].path, "{root}/copy") &&
+        body(r, edit.ed_doc(r)) == "Xabc" &&
+        edit.tab_display_path(r.tabs[ti]) == "copy" &&
+        disk("{root}/elsewhere/copy") == "<missing>"
+    release(mut r)
+    ok
+}
+
+fn spelling(mut ed: edit.Ed, root: str, n: int) -> bool {
+    if n == 29 { return saved_spelling(mut ed, root) }
+    if n == 30 { return save_as_spelling(mut ed, root) }
+    if n == 31 { return moved_cwd(mut ed, root) }
+    if n == 32 { return linked_dir(mut ed, root) }
+    if n == 33 { return missing_tab_name(mut ed, root) }
+    state_from_elsewhere(mut ed, root)
+}
+
 fn run(mut ed: edit.Ed, root: str, n: int) -> bool {
     let path = "{root}/a"
+    if n >= 29 { return spelling(mut ed, root, n) }
     if n == 28 { return kept_spelling(mut ed, root) }
     if n >= 24 { return quit_after_refusal(mut ed, root, n) }
     if n >= 19 { return competing(mut ed, path, n) }
@@ -442,6 +609,12 @@ fn main() -> int {
         "missing-clean",
         "saved-undo",
         "kept-spelling",
+        "saved-spelling",
+        "save-as-spelling",
+        "moved-cwd",
+        "linked-dir",
+        "missing-tab-name",
+        "state-from-elsewhere",
     ]
     let selection = env_get("YEW_JOURNAL_CASE") else ""
     let chosen = selection.to_int() else -1
