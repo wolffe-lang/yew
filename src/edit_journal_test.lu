@@ -1,0 +1,454 @@
+//! member: false
+//! Exercise journal ownership and failed edits through the command dispatcher.
+
+use edit
+use term
+use text
+use util
+
+fn invoke(mut ed: edit.Ed, name: str, arg: str) -> int {
+    let id = edit.cmd_lookup(ed.reg, name)
+    assert(id != 0, name)
+    var cx = edit.cmdctx_new(ed.win, edit.SRC_TEST)
+    cx.count = 1
+    cx.has_sarg = arg.len != 0
+    cx.sarg = arg
+    edit.ed_cmd_invoke(mut ed, id, mut cx)
+}
+
+fn show(mut ed: edit.Ed, path: str) -> int {
+    assert(invoke(mut ed, "ed.file.open", path) == edit.CMD_OK)
+    edit.ed_doc(ed)
+}
+
+fn type_one(mut ed: edit.Ed, arg: str) -> int {
+    invoke(mut ed, "ed.edit.insert.text", arg)
+}
+
+fn body(ed: edit.Ed, b: int) -> str {
+    str_from_utf8(text.textbuf_bytes(ed.bufs[b].ec.tb)) else "<invalid>"
+}
+
+fn disk(path: str) -> str {
+    let bytes = fs_read_bytes(path) else { return "<missing>" }
+    str_from_utf8(bytes) else "<invalid>"
+}
+
+fn retry(mut ed: edit.Ed) -> int {
+    let parsed = edit.cmd_parse_str(mut ed, "journal-retry")
+    if !edit.cmd_parse_ok(parsed) || parsed.command == 0 { return -1 }
+    var cx = edit.cmdctx_new(ed.win, edit.SRC_CMDLINE)
+    edit.ed_cmd_invoke(mut ed, parsed.command, mut cx)
+}
+
+fn release(mut ed: edit.Ed) {
+    for i in 0..ed.bufs.len {
+        if ed.bufs[i].ec.has_jrnl {
+            text.journal_close(mut ed.journals, mut ed.bufs[i].ec.jrnl)
+            ed.bufs[i].ec.has_jrnl = false
+        }
+        assert(ed.bufs[i].ec.journals.paths.len == 0)
+    }
+    assert(ed.journals.paths.len == 0)
+}
+
+fn replay(mut ed: edit.Ed, path: str, want: str) -> bool {
+    release(mut ed)
+    var (status, tb, meta) = text.file_load(path)
+    if status != text.LOAD_OK || !text.journal_replay(ed.journals, path, mut tb, mut meta) {
+        return false
+    }
+    let actual = str_from_utf8(text.textbuf_bytes(tb)) else "<invalid>"
+    actual == want
+}
+
+fn alias(mut ed: edit.Ed, root: str, n: int) -> bool {
+    let b = show(mut ed, "new")
+    assert(type_one(mut ed, "X") == edit.CMD_OK)
+    if n == 0 {
+        return show(mut ed, "./new") == b &&
+            edit.ws_file_buf(mut ed, "{root}/new") == b &&
+            body(ed, b) == "X" &&
+            ed.journals.paths.len == 1
+    }
+    let name = if n == 1 then "new" else "copy"
+    let status = if n == 1 {
+        edit.ed_file_save(mut ed, false)
+    } else {
+        edit.ed_file_write_to(mut ed, name, false)
+    }
+    assert(status == edit.CMD_OK && ed.journals.paths.len == 0)
+    assert(type_one(mut ed, "Y") == edit.CMD_OK)
+    let again = show(mut ed, "./{name}")
+    ed.bufs[b].path == "{root}/{name}" &&
+        again == b &&
+        type_one(mut ed, "Z") == edit.CMD_OK &&
+        body(ed, b) == "XYZ" &&
+        ed.journals.paths.len == 1 &&
+        disk(name) == "X"
+}
+
+fn live(mut ed: edit.Ed, force: bool) -> bool {
+    let a = show(mut ed, "a")
+    assert(type_one(mut ed, "X") == edit.CMD_OK)
+    let b = show(mut ed, "b")
+    assert(type_one(mut ed, "Y") == edit.CMD_OK)
+    let result = edit.ed_file_write_to(mut ed, "./a", force)
+    result != edit.CMD_OK &&
+        ed.msg.text.contains("already open") &&
+        ed.msg.text.contains("./a") &&
+        body(ed, a) == "Xabc" &&
+        body(ed, b) == "Yother" &&
+        ed.journals.paths.len == 2 &&
+        disk("a") == "abc" &&
+        disk("b") == "other"
+}
+
+fn busy(mut ed: edit.Ed, path: str, n: int) -> bool {
+    let b = show(mut ed, path)
+    var (j, err) = text.journal_open(mut ed.journals, path, mut ed.bufs[b].ec.meta)
+    assert(j.open && err == text.JERR_OK)
+    if n == 8 {
+        assert(text.journal_record(mut j, text.JOURNAL_INS, 0, "Q".bytes(), 0, 1))
+        assert(text.journal_sync(mut j))
+    }
+    assert(type_one(mut ed, "Z") == edit.CMD_ERR_IO && body(ed, b) == "abc")
+    if n == 5 {
+        let ok = ed.msg.text.contains("busy") &&
+            ed.msg.text.contains("a") &&
+            ed.msg.text.len <= 76 &&
+            util.log_capture_has(util.LOG_ERROR, path.bytes()) &&
+            util.log_capture_has(util.LOG_ERROR, "busy".bytes())
+        text.journal_close(mut ed.journals, mut j)
+        return ok
+    }
+    var esc = term.key_new()
+    esc.kind = term.EV_KEY
+    esc.code = term.KEY_ESCAPE
+    esc.ev = term.KEY_PRESS
+    edit.ed_handle_key(mut ed, esc, 10)
+    assert(!ed.msg.active && type_one(mut ed, "Y") == edit.CMD_ERR_IO)
+    let refused = retry(mut ed) == edit.CMD_ERR_IO && ed.journals.paths.len == 1
+    text.journal_close(mut ed.journals, mut j)
+    if !refused { return false }
+    if n == 8 {
+        return retry(mut ed) == edit.CMD_ERR_IO &&
+            type_one(mut ed, "Z") == edit.CMD_ERR_IO &&
+            body(ed, b) == "abc" &&
+            replay(mut ed, path, "Qabc")
+    }
+    retry(mut ed) == edit.CMD_OK &&
+        body(ed, b) == "abc" &&
+        type_one(mut ed, "Y") == edit.CMD_OK &&
+        body(ed, b) == "Yabc" &&
+        replay(mut ed, path, "Yabc")
+}
+
+fn append_failure(mut ed: edit.Ed, path: str, n: int) -> bool {
+    let b = show(mut ed, path)
+    assert(edit.mode_enter(mut ed, edit.MODE_I) == edit.CMD_OK)
+    assert(type_one(mut ed, "X") == edit.CMD_OK)
+    let good = ed.bufs[b].ec.jrnl.fd
+    let ro = fs_open(ed.bufs[b].ec.jrnl.path) else { return false }
+    ed.bufs[b].ec.jrnl.fd = ro
+    let status = type_one(mut ed, "Z")
+    ed.bufs[b].ec.jrnl.fd = good
+    fs_close(ro) else { assert(false) }
+    assert(status == edit.CMD_ERR_IO && ed.msg.active)
+    let retained = body(ed, b) == "Xabc" && edit.buf_dirty(ed.bufs[b])
+    if n == 11 {
+        return retained &&
+            ed.msg.text.contains("recovery off") &&
+            ed.msg.text.contains("append") &&
+            util.log_capture_has(util.LOG_ERROR, path.bytes()) &&
+            type_one(mut ed, "Y") == edit.CMD_ERR_IO &&
+            body(ed, b) == "Xabc" &&
+            replay(mut ed, path, "Xabc")
+    }
+    if n == 12 {
+        let _ = show(mut ed, "b")
+        return retained &&
+            type_one(mut ed, "W") == edit.CMD_OK &&
+            edit.ed_file_save(mut ed, false) == edit.CMD_OK &&
+            edit.ed_request_quit(mut ed, false) != edit.CMD_OK &&
+            !ed.quit &&
+            body(ed, b) == "Xabc"
+    }
+    retained &&
+        retry(mut ed) == edit.CMD_OK &&
+        type_one(mut ed, "Y") == edit.CMD_OK &&
+        body(ed, b) == "XYabc" &&
+        replay(mut ed, path, "XYabc")
+}
+
+fn press(mut ed: edit.Ed, code: int) {
+    var key = term.key_new()
+    key.code = code
+    key.kind = term.EV_KEY
+    key.ev = term.KEY_PRESS
+    if code < 128 { (mut key.text).push(code as byte) }
+    edit.ed_handle_key(mut ed, key, 42)
+}
+
+fn outside(mut ed: edit.Ed, path: str, n: int) -> bool {
+    let b = show(mut ed, path)
+    if n == 18 { assert(type_one(mut ed, "U") == edit.CMD_OK) }
+    if n != 14 && n != 18 { assert(edit.mode_enter(mut ed, edit.MODE_I) == edit.CMD_OK) }
+    assert(text.file_write_atomic(path, "fresh".bytes(), 384) == text.SAVE_OK)
+    if n == 14 || n == 18 {
+        let _ = edit.mode_enter(mut ed, edit.MODE_I)
+        if n == 14 {
+            return body(ed, b) == "fresh" &&
+                ed.msg.text.contains("changed on disk") &&
+                type_one(mut ed, "X") == edit.CMD_OK &&
+                replay(mut ed, path, "Xfresh")
+        }
+        if ed.prompt == edit.PROMPT_NONE || !ed.msg.text.contains("changed on disk") {
+            return false
+        }
+        press(mut ed, 107)
+        return body(ed, b) == "Uabc" &&
+            type_one(mut ed, "X") == edit.CMD_OK &&
+            disk(path) == "fresh" &&
+            replay(mut ed, path, "UXabc")
+    }
+    let _ = type_one(mut ed, "X")
+    if n == 17 {
+        if ed.prompt != edit.PROMPT_NONE { press(mut ed, term.KEY_ESCAPE) }
+        edit.ed_insert_barrier(mut ed)
+        return invoke(mut ed, "ed.file.reload", "") == edit.CMD_OK &&
+            !ed.durability_failed &&
+            body(ed, b) == "fresh" &&
+            type_one(mut ed, "Y") == edit.CMD_OK &&
+            replay(mut ed, path, "Yfresh")
+    }
+    if ed.prompt == edit.PROMPT_NONE ||
+        ed.durability_failed ||
+        !ed.msg.text.contains("changed on disk") ||
+        body(ed, b) != "abc" {
+        return false
+    }
+    press(mut ed, if n == 15 then 114 else 107)
+    if ed.prompt != edit.PROMPT_NONE || type_one(mut ed, "Y") != edit.CMD_OK { return false }
+    edit.ed_insert_barrier(mut ed)
+    if n == 15 { return body(ed, b) == "Yfresh" && replay(mut ed, path, "Yfresh") }
+    return body(ed, b) == "Yabc" &&
+        edit.ed_file_save(mut ed, false) == edit.CMD_ERR_IO &&
+        ed.prompt == edit.PROMPT_OVERWRITE &&
+        disk(path) == "fresh" &&
+        replay(mut ed, path, "Yabc")
+}
+
+fn competing(mut ed: edit.Ed, path: str, n: int) -> bool {
+    let b = show(mut ed, path)
+    if n >= 22 {
+        assert(type_one(mut ed, "X") == edit.CMD_OK)
+        let p = ed.bufs[b].ec.jrnl.path
+        if n == 22 {
+            assert(text.file_write_atomic(p, "different".bytes(), 384) == text.SAVE_OK)
+        } else {
+            let fd = fs_open_mode(p, 2) else { return false }
+            fs_write_chunk(fd, "more".bytes()) else { assert(false) }
+            fs_close(fd) else { assert(false) }
+        }
+        let prior = fs_read_bytes(p) else { return false }
+        if edit.ed_file_save(mut ed, false) != edit.CMD_OK || disk(path) != "Xabc" { return false }
+        let after = fs_read_bytes(p) else { return false }
+        if prior.len != after.len { return false }
+        for i in 0..prior.len { if prior[i] != after[i] { return false } }
+        return true
+    }
+    var (j, err) = text.journal_open(mut ed.journals, path, mut ed.bufs[b].ec.meta)
+    assert(
+        err == text.JERR_OK && text.journal_record(mut j, text.JOURNAL_INS, 0, "Q".bytes(), 0, 1),
+    )
+    assert(text.journal_sync(mut j))
+    let p = j.path
+    text.journal_close(mut ed.journals, mut j)
+    let prior = fs_read_bytes(p) else { return false }
+    let _ = type_one(mut ed, "X")
+    if ed.prompt == edit.PROMPT_NONE ||
+        body(ed, b) != "abc" ||
+        !ed.msg.text.contains("recovery data") {
+        return false
+    }
+    press(mut ed, if n == 19 then 114 else if n == 20 then 115 else 101)
+    if n == 19 {
+        assert(body(ed, b) == "Qabc", "recover only the first writer's edit")
+        // Replay advances a collapsed caret. Insert the next byte at a known offset.
+        ed.wins[ed.win].cs.curs[0].pos = 0
+        ed.wins[ed.win].cs.curs[0].anchor = 0
+    }
+    if ed.prompt != edit.PROMPT_NONE || type_one(mut ed, "Y") != edit.CMD_OK { return false }
+    if n == 19 { return body(ed, b) == "YQabc" && replay(mut ed, path, "YQabc") }
+    if body(ed, b) != "Yabc" || disk(path) != "abc" { return false }
+    let kept = if n == 20 then "{p}.stale" else p
+    let after = fs_read_bytes(kept) else { return false }
+    if prior.len != after.len { return false }
+    for i in 0..prior.len { if prior[i] != after[i] { return false } }
+    if n == 20 {
+        return util.log_capture_has(util.LOG_WARN, kept.bytes()) && replay(mut ed, path, "Yabc")
+    }
+    !ed.bufs[b].ec.has_jrnl && replay(mut ed, path, "Qabc")
+}
+
+// A fresh undo tree need not have a save point. In particular, the
+// initial contents of a named but unwritten document can be its only copy.
+fn quit_after_refusal(mut ed: edit.Ed, root: str, n: int) -> bool {
+    let path = if n == 24 || n == 26 then "{root}/unwritten" else "{root}/a"
+    let b = show(mut ed, path)
+    if n == 24 {
+        text.textbuf_insert_str(mut ed.bufs[b].ec.tb, 0 as text.ByteOff, "abc")
+        ed.bufs[b].ec.undo = text.undo_new(ed.bufs[b].ec.tb)
+    }
+    if n == 27 {
+        assert(type_one(mut ed, "Q") == edit.CMD_OK)
+        assert(edit.ed_file_save(mut ed, false) == edit.CMD_OK)
+    }
+    let saved = ed.bufs[b].ec.undo.saved
+    let current = text.undo_current(ed.bufs[b].ec.undo)
+    if n == 24 {
+        assert(saved == 0 && current == ed.bufs[b].ec.undo.root && !ed.bufs[b].ec.meta.exists)
+        assert(body(ed, b) == "abc" && disk(path) == "<missing>")
+    } else {
+        assert(saved != 0 && saved == current)
+    }
+    assert(edit.buf_dirty(ed.bufs[b]) == (n == 24))
+    let before = body(ed, b)
+    env_set("XDG_STATE_HOME", "{root}/b") else { assert(false) }
+    for key in ["X", "Y"] {
+        let status = if n == 27 {
+            invoke(mut ed, "ed.edit.undo", "")
+        } else {
+            type_one(mut ed, key)
+        }
+        assert(status == edit.CMD_ERR_IO && body(ed, b) == before && ed.durability_failed)
+        assert(
+            ed.bufs[b].ec.undo.saved == saved && text.undo_current(ed.bufs[b].ec.undo) == current,
+        )
+    }
+    let quit = edit.ed_request_quit(mut ed, false)
+    if n == 24 {
+        return quit == edit.CMD_ERR_IO &&
+            !ed.quit &&
+            body(ed, b) == "abc" &&
+            disk(path) == "<missing>"
+    }
+    quit == edit.CMD_OK && ed.quit && !edit.buf_dirty(ed.bufs[b])
+}
+
+// One buffer per file, under the spelling it was first opened with: where no
+// tab names a buffer, that spelling is what the editor shows. A language
+// server's location or a batch argument may be relative, or reach the file
+// through a link, and later lookups by any spelling must still find it.
+fn kept_spelling(mut ed: edit.Ed, root: str) -> bool {
+    let before = ed.bufs.len
+    let a = edit.ws_file_buf(mut ed, "a")
+    let m = edit.ws_file_buf(mut ed, "new")
+    a >= 0 &&
+        m >= 0 &&
+        a != m &&
+        ed.bufs.len == before + 2 &&
+        ed.bufs[a].path == "a" &&
+        ed.bufs[m].path == "new" &&
+        edit.ws_file_buf(mut ed, "./a") == a &&
+        edit.ws_file_buf(mut ed, "{root}/a") == a &&
+        edit.ws_file_buf(mut ed, "./new") == m &&
+        edit.ws_file_buf(mut ed, "{root}/new") == m &&
+        ed.bufs.len == before + 2 &&
+        disk("new") == "<missing>"
+}
+
+fn run(mut ed: edit.Ed, root: str, n: int) -> bool {
+    let path = "{root}/a"
+    if n == 28 { return kept_spelling(mut ed, root) }
+    if n >= 24 { return quit_after_refusal(mut ed, root, n) }
+    if n >= 19 { return competing(mut ed, path, n) }
+    if n >= 14 { return outside(mut ed, path, n) }
+    if n <= 2 { return alias(mut ed, root, n) }
+    if n <= 4 { return live(mut ed, n == 4) }
+    if n == 5 || n == 7 || n == 8 { return busy(mut ed, path, n) }
+    if n == 6 {
+        let b = show(mut ed, path)
+        ed.bufs[b].ec.meta.realpath = ""
+        return type_one(mut ed, "Z") == edit.CMD_ERR_IO &&
+            ed.msg.text.contains("invalid path") &&
+            util.log_capture_has(util.LOG_ERROR, "invalid path".bytes()) &&
+            body(ed, b) == "abc"
+    }
+    if n == 9 || n == 10 {
+        let b = show(mut ed, path)
+        env_set("XDG_STATE_HOME", "{root}/b") else { assert(false) }
+        assert(type_one(mut ed, "Z") == edit.CMD_ERR_IO && body(ed, b) == "abc")
+        if n == 9 { return edit.ed_request_quit(mut ed, false) == edit.CMD_OK && ed.quit }
+        return ed.msg.text.contains("I/O") &&
+            util.log_capture_has(util.LOG_ERROR, path.bytes()) &&
+            util.log_capture_has(util.LOG_ERROR, "I/O".bytes())
+    }
+    append_failure(mut ed, path, n)
+}
+
+fn one(n: int, name: str) -> bool {
+    let cwd = os_cwd() else ""
+    assert(cwd.len != 0)
+    var suffix = ""
+    for r in os_random(8) { suffix = "{suffix}{r % 10}" }
+    assert(util.mkdirs("target/journal-cases", 448))
+    let root = "{cwd}/target/journal-cases/{suffix}"
+    fs_create_dir_mode(root, 448) else { assert(false) }
+    os_chdir(root) else { assert(false) }
+    env_set("XDG_STATE_HOME", "{root}/state") else { assert(false) }
+    env_set("YEW_LOG", "{root}/log") else { assert(false) }
+    fs_write_bytes("a", "abc".bytes()) else { assert(false) }
+    fs_write_bytes("b", "other".bytes()) else { assert(false) }
+    var ed = edit.ed_new()
+    edit.ed_open_scratch(mut ed)
+    let ok = run(mut ed, root, n)
+    release(mut ed)
+    os_chdir(cwd) else { assert(false) }
+    fs_remove_dir_all(root) else { assert(false) }
+    if ok { print("journal-{name}: PASS") } else { print("FAIL journal-{name}") }
+    ok
+}
+
+fn main() -> int {
+    let cases = [
+        "new-alias",
+        "first-save",
+        "save-as",
+        "live",
+        "live-force",
+        "busy",
+        "invalid",
+        "retry",
+        "mismatch",
+        "clean-quit",
+        "setup",
+        "append",
+        "hidden",
+        "append-retry",
+        "insert-changed",
+        "first-reload",
+        "first-keep",
+        "reload-unlocks",
+        "dirty-keep",
+        "existing-recover",
+        "existing-aside",
+        "existing-without",
+        "replaced-log",
+        "extended-log",
+        "dirty-root",
+        "clean-twice",
+        "missing-clean",
+        "saved-undo",
+        "kept-spelling",
+    ]
+    let selection = env_get("YEW_JOURNAL_CASE") else ""
+    let chosen = selection.to_int() else -1
+    var failed = false
+    for n in 0..cases.len {
+        if selection.len != 0 && n != chosen { continue }
+        if !one(n, cases[n]) { failed = true }
+    }
+    if failed then 1 else 0
+}
