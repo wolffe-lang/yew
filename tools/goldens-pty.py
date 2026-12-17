@@ -16,6 +16,11 @@ A case in both tables has a frame of the port's and an exit of the port's:
 it runs alone in the shadow cwd against its port snapshot, with the exit
 row's keys, and both lines are printed. Either half off is the runner's red.
 
+A port snapshot stands in for the C golden of its own file name. A C case
+names its golden when it takes the snapshot, most often after itself but not
+always (`s18_cmdline_completion_menu` takes `cmdline_completion_menu`), so a
+listed case's port snapshot is `tests/divergences/` and its C golden's name.
+
 The single Ctrl-click menu case still compares the original C frame. Its
 isolated port run sends Ctrl+Shift via the pinned harness adaptation.
 """
@@ -42,6 +47,7 @@ def authorization_valid(text):
 
 def entries(tree, listing):
     rows = {}
+    snapshots = {}
     names = set(re.findall(r"^\s*C\(([a-z0-9_]+),", (tree / "tests/pty/registry.c").read_text(), re.M))
     for n, line in enumerate(listing.read_text().splitlines(), 1):
         if not line.strip() or line.startswith("#"): continue
@@ -53,7 +59,9 @@ def entries(tree, listing):
         path = (ROOT / expected).resolve()
         if not path.is_relative_to((ROOT / "tests/divergences").resolve()) or not path.is_file():
             raise ValueError(f"invalid port snapshot for {case}")
-        golden = tree / f"tests/pty/goldens/{case}.golden"
+        if snapshots.setdefault(path.name, path) != path:
+            raise ValueError(f"two port snapshots for the C golden {path.stem}")
+        golden = tree / "tests/pty/goldens" / path.name
         actual = hashlib.sha256(golden.read_bytes()).hexdigest()
         if not re.fullmatch(r"[0-9a-f]{64}", sha) or actual != sha:
             raise ValueError(f"C golden changed for {case}: expected {sha}, got {actual}; re-evaluate divergence")
@@ -97,9 +105,9 @@ def shadow(tree, out, rows):
         if item.name != "pty": (out / "tests" / item.name).symlink_to(item, target_is_directory=item.is_dir())
     for item in (tree / "tests/pty").iterdir():
         if item.name != "goldens": (out / "tests/pty" / item.name).symlink_to(item, target_is_directory=item.is_dir())
+    snapshots = {path.name: path for _, path in rows.values()}
     for item in (tree / "tests/pty/goldens").iterdir():
-        replacement = rows.get(item.stem)
-        (out / "tests/pty/goldens" / item.name).symlink_to(replacement[1] if replacement else item)
+        (out / "tests/pty/goldens" / item.name).symlink_to(snapshots.get(item.name, item))
     return out
 
 def alone(names, case):
