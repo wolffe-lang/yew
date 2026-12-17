@@ -217,8 +217,19 @@ normal quit when there are no unsaved changes.
 If another session’s recovery data appears after opening a file, press `r`
 to recover it, `s` to set it aside, or `e` to edit without crash recovery
 until you save. The log records where yew put the old journal. Choose `e`
-only if you accept that a crash can lose your new edits. Avoid editing the
-same file in two sessions: the checks do not lock out another writer.
+only if you accept that a crash can lose your new edits.
+
+If another yew already holds the journal, the first edit asks you to choose
+`r` for read-only or `e` to edit without recovery. Escape chooses read-only.
+After the other editor finishes, use `:journal-retry`. The number in the
+message is a hint about the other process, not proof it is still running.
+Suspending the editor keeps its lock. The system releases the lock on exit
+or a crash, so you can reopen and recover without deleting a lock file.
+
+This protects cooperating versions of yew using the same state directory
+on a filesystem that supports `flock`. Older versions and C yew do not
+share this lock. If locks are unavailable, yew logs a warning once and
+continues with the existing recovery checks. Avoid concurrent edits there.
 
 ## Runtime and completion
 
