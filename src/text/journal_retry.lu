@@ -1,0 +1,119 @@
+//! Check an existing recovery stream against a scratch buffer, never the
+//! document being edited. A matching header alone says nothing about which
+//! edits the other session has already appended.
+
+use util
+
+/// The stream recovers a different document.
+pub const JERR_CONFLICT: int = 7
+
+// Replay only complete, checked operations. Unlike explicit recovery this
+// comparison must not trim a tail, write to the file or change undo state.
+fn journal_matches(data: List[byte], h: JournalHeader, base: str, tb: TextBuf) -> bool {
+    var (load, initial, meta) = file_load(base)
+    if load != LOAD_OK && load != LOAD_ENOENT { return false }
+    filemeta_dispose(mut meta, mut initial)
+    var scratch = editctx_new(take initial)
+    let end = valid_record_prefix(data, h.records_at)
+    var at = h.records_at
+    while at < end {
+        let off = u64_le_at(data, at + 1)
+        let size = u64_le_at(data, at + 9)
+        if off < 0 || !apply_record(mut scratch, data[at] as int, off, data, at + 17, size) {
+            return false
+        }
+        at += JOURNAL_RECORD_FIXED + size
+    }
+    let n = textbuf_len(tb)
+    textbuf_len(scratch.tb) == n && buffer_matches(scratch.tb, 0, textbuf_bytes(tb), 0, n)
+}
+
+// Called only for first edit or explicit retry, never on the typing path.
+fn journal_check(realpath: str, m: FileMeta, tb: TextBuf, retry: bool) -> int {
+    if realpath.len == 0 { return JERR_INVAL }
+    let dir = journal_dir() else { return JERR_IO }
+    let path = journal_path(dir, realpath)
+    let st = path_lstat(path)
+    if !st.ok {
+        if !st.missing { return JERR_IO }
+        if retry {
+            var (load, disk, meta) = file_load(realpath)
+            if load != LOAD_OK && load != LOAD_ENOENT { return JERR_IO }
+            let n = textbuf_len(tb)
+            let same = textbuf_len(disk) == n && buffer_matches(disk, 0, textbuf_bytes(tb), 0, n)
+            filemeta_dispose(mut meta, mut disk)
+            textbuf_free(mut disk)
+            if !same { return JERR_DAMAGED }
+        }
+        return JERR_OK
+    }
+    if !private_regular(st) { return JERR_DAMAGED }
+    let data = fs_read_bytes(path) else { return JERR_IO }
+    let h = header_decode(data, realpath)
+    if !h.ok { return JERR_DAMAGED }
+    let base = "{path}.base"
+    let current = header_matches_meta(h, m)
+    if !current && !base_matches_header(base, h) {
+        // Obsolete logs without a recoverable base follow the normal
+        // preservation path. Never use one as proof of a successful retry.
+        return if retry then JERR_DAMAGED else JERR_OK
+    }
+    if !current { return JERR_CONFLICT }
+    if !retry && data.len == h.records_at { return JERR_OK }
+    let from = if base_matches_header(base, h) then base else realpath
+    if !journal_matches(data, h, from, tb) { return JERR_CONFLICT }
+    JERR_OK
+}
+
+fn journal_start(mut ec: EditCtx, retry: bool) -> bool {
+    let path = if ec.meta.has_realpath then ec.meta.realpath else ""
+    let dir = journal_dir() else ""
+    let why = if registry_has(ec.journals, journal_path(dir, path)) {
+        JERR_BUSY
+    } else {
+        journal_check(path, ec.meta, ec.tb, retry)
+    }
+    if why != JERR_OK {
+        let (failed, _) = journal_refused(path, why, "verify")
+        ec.jrnl = failed
+        return false
+    }
+    let (j, _) = journal_open(mut ec.journals, path, mut ec.meta)
+    ec.jrnl = j
+    ec.has_jrnl = ec.jrnl.open
+    if retry && ec.has_jrnl {
+        let check = journal_check(path, ec.meta, ec.tb, true)
+        if check != JERR_OK {
+            journal_close(mut ec.journals, mut ec.jrnl)
+            ec.has_jrnl = false
+            let (failed, _) = journal_refused(path, check, "retry")
+            ec.jrnl = failed
+            return false
+        }
+        return journal_sync(mut ec.jrnl)
+    }
+    ec.has_jrnl
+}
+
+/// Do not drop any text, marks, history or cursor state on a failed retry.
+pub fn edit_retry_journal(mut ec: EditCtx) -> bool {
+    if !ec.has_meta { return false }
+    if ec.has_jrnl {
+        if journal_ok(ec.jrnl) { return true }
+        journal_close(mut ec.journals, mut ec.jrnl)
+        ec.has_jrnl = false
+    }
+    journal_start(mut ec, true)
+}
+
+/// Preserve a conflicting pair before explicitly choosing a new stream.
+pub fn edit_set_aside(mut ec: EditCtx) -> bool {
+    if ec.has_jrnl || ec.jrnl.reason != JERR_CONFLICT { return false }
+    let dir = journal_dir() else { return false }
+    let path = journal_path(dir, ec.meta.realpath)
+    if registry_has(ec.journals, path) || !stale_journal(path, "{path}.base", dir) {
+        util.log_error("cannot set aside recovery data for {ec.meta.realpath}: {path}")
+        return false
+    }
+    journal_start(mut ec, true)
+}
