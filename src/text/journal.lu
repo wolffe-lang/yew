@@ -115,6 +115,27 @@ pub struct Journal {
     base_link: bool,
     failed: bool,
     open: bool,
+    /// yew's own `journal.sync background` (yew#261, `text.journal_defer`):
+    /// this open's generation in the editor, and the journal file's own
+    /// device and inode (-1 when unknown).
+    gen: int,
+    dev: int,
+    ino: int,
+    /// `journal_sync` calls: a boundary, an undo step or a retry.
+    syncs: int,
+    /// Records appended and not yet known to be on the disk, their
+    /// payload bytes, and when the oldest of them was appended.
+    pend_records: int,
+    pend_bytes: int,
+    pend_since: int,
+    /// What the helper request in flight covers (`sent_len` 0: none), and
+    /// when the first record after it was appended.
+    sent_len: int,
+    sent_records: int,
+    sent_bytes: int,
+    next_since: int,
+    /// A boundary closed over records no request covers yet.
+    due: bool,
 }
 
 /// No journal.
@@ -134,6 +155,18 @@ pub fn journal_none() -> Journal {
         base_link: false,
         failed: false,
         open: false,
+        gen: 0,
+        dev: -1,
+        ino: -1,
+        syncs: 0,
+        pend_records: 0,
+        pend_bytes: 0,
+        pend_since: 0,
+        sent_len: 0,
+        sent_records: 0,
+        sent_bytes: 0,
+        next_since: 0,
+        due: false,
     }
 }
 
@@ -158,11 +191,30 @@ struct JournalHeader {
 pub struct JournalSet {
     paths: List[str],
     owners: List[int],
+    /// yew's own `journal.sync background`, with a helper to carry it: the
+    /// editor sets it (`edit.journal_sync`); false keeps C's inline syncs.
+    background: bool,
+    /// Records and payload bytes no sync has covered yet, over every journal.
+    pend_records: int,
+    pend_bytes: int,
+    /// The helper's answer pipe while a request it has read is unanswered,
+    /// else -1.
+    wait_fd: int,
+    /// The last generation given to a journal.
+    gen: int,
 }
 
 /// An empty owner list.
 pub fn journalset_new() -> JournalSet {
-    JournalSet { paths: List[str](), owners: List[int]() }
+    JournalSet {
+        paths: List[str](),
+        owners: List[int](),
+        background: false,
+        pend_records: 0,
+        pend_bytes: 0,
+        wait_fd: -1,
+        gen: 0,
+    }
 }
 
 fn registry_has(reg: JournalSet, path: str) -> bool {
@@ -637,6 +689,7 @@ fn journal_create_or_adopt(
     let owned = fd_stat(fd)
     let base = path_lstat(base_path)
     registry_add(mut reg, path, owner.fd)
+    reg.gen += 1
     (
         Journal {
             fd: fd,
@@ -653,6 +706,18 @@ fn journal_create_or_adopt(
             base_link: base_link,
             failed: false,
             open: true,
+            gen: reg.gen,
+            dev: if owned.ok then owned.dev else -1,
+            ino: if owned.ok then owned.ino else -1,
+            syncs: 0,
+            pend_records: 0,
+            pend_bytes: 0,
+            pend_since: 0,
+            sent_len: 0,
+            sent_records: 0,
+            sent_bytes: 0,
+            next_since: 0,
+            due: false,
         },
         JERR_OK,
     )
@@ -697,12 +762,15 @@ pub fn journal_sync(mut j: Journal) -> bool {
     if !j.open || j.failed {
         return false
     }
+    j.syncs += 1
     if !fsync_full(j.fd) {
         j.failed = true
         j.reason = JERR_SYNC
         util.log_error("cannot sync crash journal {j.path}: {j.source}")
+        journal_settled(mut j)
         return false
     }
+    journal_settled(mut j)
     true
 }
 
@@ -715,6 +783,11 @@ pub fn journal_ok(j: Journal) -> bool {
 pub fn journal_close(mut reg: JournalSet, mut j: Journal) {
     if !j.open {
         return
+    }
+    // Records only the helper was to sync (`journal.sync background`) go
+    // to the disk before the descriptor does; none wait otherwise.
+    if j.pend_records > 0 {
+        let _ = journal_sync_now(mut reg, mut j)
     }
     registry_remove(mut reg, j.path)
     fs_close(j.fd) else {

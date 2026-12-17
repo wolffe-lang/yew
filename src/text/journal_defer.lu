@@ -1,0 +1,173 @@
+//! text.journal_defer — the journal's half of yew's own `journal.sync`
+//! option (yew#261). sagitta has no such option: C syncs the journal at
+//! every transaction boundary (`yew_journal_sync`, `journal.c:792-806`),
+//! and so does this port while `JournalSet.background` is false, which is
+//! the default.
+//!
+//! While the editor syncs in the background, every record is still
+//! written by the editor itself before the edit is shown
+//! (`journal_append`), so a crash of the editor alone loses nothing. Each
+//! record is counted until a sync covers it; a boundary (`journal_barrier`)
+//! only marks the records it closes as due, and the editor's
+//! `edit.journal_sync` asks the workspace helper to sync them
+//! (`journal_helper_sync`, in the helper's process). No more than
+//! `JOURNAL_SYNC_RECORDS` records and `JOURNAL_SYNC_BYTES` of their
+//! payload, over every journal, wait for a sync: a record past either
+//! bound syncs its journal on this thread at once, after any helper
+//! request in flight is answered, as a single larger edit does.
+
+use std.signal
+use util
+
+/// Unsynced journal records allowed over every file in the background.
+pub const JOURNAL_SYNC_RECORDS: int = 32
+
+/// Unsynced record payload bytes allowed over every file in the background.
+pub const JOURNAL_SYNC_BYTES: int = 131072
+
+// Whether the helper can be asked for `j`: a request names its device,
+// inode, length and path (at most PATH_MAX bytes).
+fn journal_deferrable(j: Journal) -> bool {
+    j.ino >= 0 && j.expected_size >= 0 && j.path.len > 0 && j.path.len <= 4096
+}
+
+// Nothing of this journal waits for the helper any more.
+fn journal_settled(mut j: Journal) {
+    j.pend_records = 0
+    j.pend_bytes = 0
+    j.pend_since = 0
+    j.sent_len = 0
+    j.sent_records = 0
+    j.sent_bytes = 0
+    j.next_since = 0
+    j.due = false
+}
+
+fn reg_settle(mut reg: JournalSet, records: int, bytes: int) {
+    reg.pend_records = if reg.pend_records > records then reg.pend_records - records else 0
+    reg.pend_bytes = if reg.pend_bytes > bytes then reg.pend_bytes - bytes else 0
+}
+
+/// Sync `j` on this thread now (`journal_sync`); its records stop counting.
+pub fn journal_sync_now(mut reg: JournalSet, mut j: Journal) -> bool {
+    reg_settle(mut reg, j.pend_records, j.pend_bytes)
+    journal_sync(mut j)
+}
+
+// Wait until the helper has answered the request it has read, so that two
+// syncs never run at once; the answer stays in the pipe for the editor.
+fn journal_wait_helper(reg: JournalSet) {
+    if reg.wait_fd < 0 { return }
+    let _ = os_signal_wait_fds([reg.wait_fd], signal.urgent(), -1) else (-1, 0)
+}
+
+/// Append one record through the context (`journal_record`); in the
+/// background the record is counted until a sync covers it, and a record
+/// past either bound syncs its journal here.
+pub fn journal_append(mut ec: EditCtx, op: int, off: int, b: List[byte], lo: int, hi: int) -> bool {
+    if !journal_record(mut ec.jrnl, op, off, b, lo, hi) { return false }
+    if !ec.journals.background || !journal_deferrable(ec.jrnl) { return true }
+    let n = hi - lo
+    if ec.jrnl.pend_records == 0 {
+        ec.jrnl.pend_since = ec.now_ms
+    } else if ec.jrnl.sent_records != 0 && ec.jrnl.pend_records == ec.jrnl.sent_records {
+        ec.jrnl.next_since = ec.now_ms
+    }
+    ec.jrnl.pend_records += 1
+    ec.jrnl.pend_bytes += n
+    ec.journals.pend_records += 1
+    ec.journals.pend_bytes += n
+    if ec.journals.pend_records <= JOURNAL_SYNC_RECORDS &&
+        ec.journals.pend_bytes <= JOURNAL_SYNC_BYTES {
+        return true
+    }
+    // The edit is in the journal either way; a failed sync fails the
+    // journal, and the next edit is refused, as at a boundary.
+    journal_wait_helper(ec.journals)
+    let _ = journal_sync_now(mut ec.journals, mut ec.jrnl)
+    true
+}
+
+/// A transaction boundary's sync (`undo.lu`'s `finish_record` and every
+/// outermost close, undo and redo): `journal_sync`, as C, unless the
+/// editor syncs in the background; then the records it closes are due
+/// for the helper.
+pub fn journal_barrier(mut ec: EditCtx) -> bool {
+    if !ec.journals.background || !journal_deferrable(ec.jrnl) {
+        return journal_sync(mut ec.jrnl)
+    }
+    if !journal_ok(ec.jrnl) { return false }
+    if ec.jrnl.pend_records > ec.jrnl.sent_records { ec.jrnl.due = true }
+    true
+}
+
+/// What a helper request for `j` covers: its length now; every record so
+/// far is in it.
+pub fn journal_request(mut j: Journal) -> int {
+    j.sent_len = j.expected_size
+    j.sent_records = j.pend_records
+    j.sent_bytes = j.pend_bytes
+    j.next_since = 0
+    j.due = false
+    j.sent_len
+}
+
+/// The request in flight for `j` will not be answered: its records wait
+/// for the next sync.
+pub fn journal_unsent(mut j: Journal) {
+    j.sent_len = 0
+    j.sent_records = 0
+    j.sent_bytes = 0
+    j.next_since = 0
+    if j.pend_records > 0 { j.due = true }
+}
+
+/// The helper synced `j` up to `len`. An answer for a length a sync on
+/// this thread already covered settles nothing.
+pub fn journal_helper_synced(mut reg: JournalSet, mut j: Journal, len: int) {
+    if !j.open || j.sent_len == 0 || j.sent_len != len { return }
+    let records = if j.sent_records < j.pend_records then j.sent_records else j.pend_records
+    let bytes = if j.sent_bytes < j.pend_bytes then j.sent_bytes else j.pend_bytes
+    j.pend_records -= records
+    j.pend_bytes -= bytes
+    reg_settle(mut reg, records, bytes)
+    j.pend_since = if j.pend_records > 0 then j.next_since else 0
+    j.sent_len = 0
+    j.sent_records = 0
+    j.sent_bytes = 0
+    j.next_since = 0
+}
+
+/// The helper's sync of `j` failed: the journal fails as a failed
+/// `journal_sync` does.
+pub fn journal_helper_failed(mut reg: JournalSet, mut j: Journal) {
+    if !j.open || j.failed { return }
+    j.failed = true
+    j.reason = JERR_SYNC
+    util.log_error("cannot sync crash journal {j.path}: {j.source}")
+    reg_settle(mut reg, j.pend_records, j.pend_bytes)
+    journal_settled(mut j)
+}
+
+/// The helper's half, in the helper's process: open the journal at `path`
+/// read-only, check that it is still the file the editor named (`dev`,
+/// `ino`, at least `len` bytes), sync it and close it. Answers 0 synced,
+/// 1 the sync failed, 2 the journal could not be reached or this system
+/// refuses to sync a read-only handle. The helper keeps no descriptor.
+pub fn journal_helper_sync(path: str, dev: str, ino: str, len: int) -> int {
+    if !path.starts_with("/") || !path.ends_with(".yewj") || len < 0 { return 2 }
+    // Read without waiting on a fifo, and never through a final link.
+    let fd = fs_open_mode(path, 21) else { return 2 }
+    let st = fd_stat(fd)
+    var result = 2
+    if st.ok && st.kind == KIND_FILE && "{st.dev}" == dev && "{st.ino}" == ino && st.size >= len {
+        result = 0
+        fs_sync(fd) else {
+            let e = os_error()
+            // EBADF and EINVAL: no sync for this handle here, not a disk error.
+            result = if e == 9 || e == 22 then 2 else 1
+        }
+    }
+    fs_close(fd) else {}
+    result
+}
