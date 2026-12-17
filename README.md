@@ -130,6 +130,8 @@ tools/oracle --unit              # C yew at the pin, gcc and clang, its unit sui
 tools/goldens --yew target/release/yew
 tools/check-fletch-goldens target/release/yew   # Fletch: 39 units, stressed and twice
 python3 -I tools/editing-row target/native/yew # byte-exact editing regressions through a PTY
+python3 -I tests/journal/terminal.py . target/native/yew target/journal-fresh fixed
+                                 # PTY checks in a new directory, including crash recovery
 python3 -I tools/terminal-ui-row --self-test
 python3 -I tools/terminal-ui-row --binary target/native/yew --out target/ui-fresh --term xterm-ghostty
                                  # source-free install, syntax cells, menu hover/click and strip motion
@@ -195,6 +197,28 @@ The check uses file identity, size, and modification time. For files up to
 1 MiB it also compares the saved bytes when those fields match, so an
 in-place rewrite on a filesystem with coarse timestamps is still detected.
 Larger files rely on metadata alone.
+
+Entering Insert also checks the file’s identity, size and modification time.
+If the file changed, yew reloads a clean buffer and asks before replacing
+unsaved edits. If it changed between entering Insert and your first edit,
+yew asks whether to reload or keep the buffer. Press `r` to reload or `k`
+to keep your version. Type the refused key again after you choose. Keeping
+your version does not overwrite the file. Saving still asks first.
+
+## Crash recovery
+
+If yew cannot record an edit, it names the file and the reason. Escape
+clears the notice, not the problem. Fix the cause and run `:journal-retry`
+to resume editing without reloading. Yew checks that the journal recovers
+the text in the buffer before it resumes. You can still save the buffer or
+write it to another name with `:w path`. A failed edit does not prevent
+normal quit when there are no unsaved changes.
+
+If another session’s recovery data appears after opening a file, press `r`
+to recover it, `s` to set it aside, or `e` to edit without crash recovery
+until you save. The log records where yew put the old journal. Choose `e`
+only if you accept that a crash can lose your new edits. Avoid editing the
+same file in two sessions: the checks do not lock out another writer.
 
 ## Runtime and completion
 
