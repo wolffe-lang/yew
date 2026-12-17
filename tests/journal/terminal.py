@@ -15,6 +15,7 @@ repo, exe, base = map(lambda s: Path(s).resolve(), sys.argv[1:4])
 label = sys.argv[4]
 assert label in ('red', 'fixed', 'plant')
 fixed = label == 'fixed'
+HERE = Path(__file__).resolve().parent
 Session = runpy.run_path(str(repo/'tools/editing-row'))['Session']
 VT = runpy.run_path(str(repo/'tests/selection/terminal.py'))['VT']
 rows = ('rename', 'other-editor', 'checkout', 'commit', 'after-save', 'idle-clean', 'dirty', 'shared-owner', 'crash', 'retry', 'reload-again')
@@ -73,8 +74,19 @@ def editor(root, which):
                XDG_STATE_HOME=str(root/'reader'/'state'), YEW_RUNTIME_DIR=str(repo/'runtime'),
                LANG='C.UTF-8', TERM='xterm-256color', YEW_LOG_LEVEL='debug',
                YEW_LOG=str(home/'yew.log'), YEW_CLIPBOARD='none', YEW_OSC52='off', ROW_SUFFIX='txt')
+    binary = exe
+    if root.name == 'suspended' and which == 'reader':
+        binary = HERE/'jobcontrol.py'
+        env.update(JOURNAL_JOB_CONTROL=str(root), JOURNAL_EDITOR=str(exe))
+    if root.name in ('unsupported', 'lock-io', 'held-worker') and which == 'reader':
+        env.update(LD_PRELOAD=os.environ['JOURNAL_TEST_SHIM'])
+        if root.name == 'held-worker':
+            env.update(YEW_AUTOSAVE_GATE_HELD=str(root/'held'), YEW_AUTOSAVE_GATE_RELEASE=str(root/'release'))
+        else:
+            env.update(JOURNAL_LOCK_FAULT=str(root/'fault'))
+            if root.name == 'lock-io': env.update(JOURNAL_LOCK_IO='1')
     with (home/'pty.raw').open('wb') as log:
-        s = Session(str(exe), str(root/'work'), env, log)
+        s = Session(str(binary), str(root/'work'), env, log)
         print(f'PID {label} {root.name} {which} {s.pid}', flush=True)
         try:
             if which == 'reopen':
@@ -188,12 +200,13 @@ def trial(name):
                 prior = journal.read_bytes()
                 assert prior.startswith(b'YEWJ') and len(prior) > 60
                 s.send(b'X')
-                v = wait(s, lambda v: shows(v, 'Xalpha!') or 'recovery data' in v[-1], 'second editor decision')
+                v = wait(s, lambda v: shows(v, 'Xalpha!') or 'another yew has this file open' in v[-1], 'second editor decision')
                 current = journal.read_bytes()
                 print('SHARED', label, len(prior), len(current), repr(v[1]), repr(v[-1]), flush=True)
                 assert list(folder.glob('*.yewj')) == [journal]
                 if fixed:
-                    assert current == prior and '[r]ecover' in v[-1] and '[e]dit' in v[-1]
+                    assert current == prior and '[r]ead-only' in v[-1] and '[e]dit' in v[-1]
+                    assert f'({w.pid})' in v[-1] and 'recovery' in v[-1]
                     assert not shows(v, 'Xalpha!') and not shows(v, 'Qalpha!')
                     s.send(b'eY')
                     wait(s, lambda v: shows(v, 'Yalpha!'), 'editing without recovery')
@@ -282,11 +295,13 @@ def trial(name):
     journal = [line for line in log.read_text(errors='replace').splitlines() if 'journal' in line.lower() and 'error:' in line.lower()] if log.exists() else []
     print('JOURNAL_ERRORS', label, name, len(journal), journal[:3], flush=True)
     if fixed and name == 'shared-owner':
-        assert any('recovery data' in x and str(f) in x for x in journal)
+        assert any('another yew has this file open' in x and str(f) in x for x in journal)
     else:
         assert not journal
 
 
+if __name__ != '__main__':
+    rows = ()
 failures = []
 for row in rows:
     try:
@@ -297,5 +312,6 @@ for row in rows:
         print('FAIL', label, row, flush=True)
     else:
         print('PASS', label, row, flush=True)
-print('TOTAL', label, len(rows), 'FAILED', len(failures), *failures)
-sys.exit(int(bool(failures)))
+if __name__ == '__main__':
+    print('TOTAL', label, len(rows), 'FAILED', len(failures), *failures)
+    sys.exit(int(bool(failures)))
