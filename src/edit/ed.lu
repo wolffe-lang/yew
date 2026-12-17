@@ -241,7 +241,6 @@ pub struct Ed {
     // group is ended where it was opened, not on the focused buffer.
     insert_txn_buf: int,
     durability_failed: bool,
-    journal_prompt_id: int,
     paste_active: bool,
     paste: List[byte],
     quit: bool,
@@ -530,7 +529,6 @@ pub fn ed_new() -> Ed {
         insert_txn: false,
         insert_txn_buf: -1,
         durability_failed: false,
-        journal_prompt_id: 0,
         paste_active: false,
         paste: List[byte](),
         quit: false,
@@ -1206,40 +1204,6 @@ pub fn ed_undo_promote_multi(mut ed: Ed, w: int) {
     edit_give(mut ed, w)
 }
 
-// Only a journal refusal locks the document. Other commands can also return
-// CMD_ERR_IO, and a failed document must not block a different buffer.
-fn journal_notice(mut ed: Ed, b: int) {
-    let why = ed.bufs[b].ec.jrnl.reason
-    if why == text.JERR_OK { return }
-    if why == text.JERR_CHANGED {
-        disk_conflict(mut ed, b)
-        return
-    }
-    ed.durability_failed = true
-    if why == text.JERR_CONFLICT && !ed.headless && ed_doc(ed) == b && !buf_dirty(ed.bufs[b]) {
-        journal_conflict(mut ed, b)
-        return
-    }
-    let reason = text.journal_reason(why)
-    let name = text.path_basename(ed.bufs[b].path)
-    let (short, _) = message_clip(name.bytes(), 9)
-    let display = str_from_utf8(short) else "?"
-    ed_msg(mut ed, MSG_ERROR, "crash journal failed: {reason}: {display}; :journal-retry")
-}
-
-fn journal_restored(mut ed: Ed, b: int) {
-    ed.bufs[b].ec.jrnl.reason = text.JERR_OK
-    ed.bufs[b].ec.recovery_off = false
-    ed.bufs[b].ec.kept_baseline = false
-    ed.durability_failed = false
-    for buf in ed.bufs {
-        if buf.ec.jrnl.reason != text.JERR_OK && buf.ec.jrnl.reason != text.JERR_CHANGED {
-            ed.durability_failed = true
-            break
-        }
-    }
-}
-
 /// `yew_ed_finish_edit` (`ed.c:1397-1445`): the overlay's staleness and
 /// the journal's health.
 pub fn ed_finish_edit(mut ed: Ed, w: int) {
@@ -1253,7 +1217,10 @@ pub fn ed_finish_edit(mut ed: Ed, w: int) {
         let fw = ed.win
         overlay_invalidate(mut ed.wins[fw].overlay)
     }
-    if ed.bufs[b].ec.jrnl.reason != text.JERR_OK { journal_notice(mut ed, b) }
+    if ed.bufs[b].ec.has_jrnl && !text.journal_ok(ed.bufs[b].ec.jrnl) {
+        ed.durability_failed = true
+        ed_msg(mut ed, MSG_ERROR, "crash journal failed; save or q! before continuing")
+    }
 }
 
 /// `yew_ed_insert_barrier` (`ed.c:1666-1676`): close the open insert
@@ -1608,8 +1575,7 @@ pub fn ed_file_save_win(mut ed: Ed, w_in: int, force: bool) -> int {
         ed.quit_after_save = false
         return CMD_ERR_IO
     }
-    ed.bufs[b].path = ed.bufs[b].ec.meta.realpath
-    journal_restored(mut ed, b)
+    ed.durability_failed = false
     ed.prompt = PROMPT_NONE
     let lines = text.textbuf_line_count(ed.bufs[b].ec.tb)
     if result == text.SAVE_BACKUP_FAILED {
@@ -1636,13 +1602,9 @@ pub fn ed_request_quit(mut ed: Ed, force: bool) -> int {
         return CMD_ERR_STATE
     }
     ed_insert_barrier(mut ed)
-    if !force {
-        for i in 0..ed.bufs.len {
-            if ed.bufs[i].ec.jrnl.reason != text.JERR_OK && buf_dirty(ed.bufs[i]) {
-                journal_notice(mut ed, i)
-                return CMD_ERR_IO
-            }
-        }
+    if !force && ed.durability_failed {
+        ed_msg(mut ed, MSG_ERROR, "crash journal failed; save or q! to discard changes")
+        return CMD_ERR_IO
     }
     let d = ed_doc(ed)
     if !force && d >= 0 && buf_dirty(ed.bufs[d]) {
@@ -1689,13 +1651,6 @@ pub fn ed_prompt_key(mut ed: Ed, key: term.Key) -> bool {
     if key.mods != 0 || code > 127 {
         return true
     }
-    if ed.prompt == PROMPT_DISK_CHANGE {
-        disk_answer(mut ed, code)
-        return true
-    }
-    if ed.prompt == PROMPT_JOURNAL_EXISTS {
-        if !journal_conflict_answer(mut ed, code) { return true }
-    }
     if ed.prompt == PROMPT_RECOVER && code == 114 {
         let w = ed.win
         let b = ed.wins[w].buf
@@ -1719,9 +1674,13 @@ pub fn ed_prompt_key(mut ed: Ed, key: term.Key) -> bool {
         ed_damage_document(mut ed)
         ed.layout_dirty = true
         if recovered && !reopened {
-            journal_notice(mut ed, b)
+            ed.durability_failed = true
+            ed_msg(
+                mut ed,
+                MSG_ERROR,
+                "recovered changes, but crash journal could not reopen; save or q!",
+            )
         } else if recovered {
-            journal_restored(mut ed, b)
             ed_msg(mut ed, MSG_WARN, "recovered unsaved changes")
         } else {
             ed_msg(mut ed, MSG_ERROR, "could not recover unsaved changes")
