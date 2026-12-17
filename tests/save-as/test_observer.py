@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Verdict controls only; fixtures are synthetic states, not native-run claims."""
-import copy,json,sys,unittest
+import copy,json,sys,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
 sys.dont_write_bytecode=True
@@ -45,6 +45,36 @@ class Tests(unittest.TestCase):
             def alive(self):return True
         with patch.object(observe.time,'monotonic',side_effect=[0,0,20]):
             with self.assertRaisesRegex(AssertionError,'deadline'):observe.wait_fixture(Session(),VT(),lambda label:None)
+    def test_a_late_answer_is_waited_for(self):
+        # A read-only answer is written to disk with a sync, which a busy disk can hold for
+        # seconds; a fixed short wait read such an answer as a broken query API.
+        class Session:
+            sent=b'';pumps=0
+            def send(self,data):self.sent+=data
+            def pump(self,seconds):
+                self.pumps+=1
+                if self.pumps==40:answer.write_text('late')
+            def alive(self):return True
+        with tempfile.TemporaryDirectory() as d:
+            answer=Path(d)/'dump.path';s=Session();labels=[]
+            self.assertTrue(observe.wait_answer(s,labels.append,'x-read-path',b'\x1b[1;5Q',answer))
+            self.assertEqual(s.sent,b'\x1b[1;5Q');self.assertEqual(s.pumps,41);self.assertEqual(labels,['x-read-path'])
+    def test_an_answer_that_never_comes_is_bounded(self):
+        class Session:
+            def send(self,data):pass
+            def pump(self,seconds):pass
+            def alive(self):return True
+        with tempfile.TemporaryDirectory() as d:
+            with patch.object(observe.time,'monotonic',side_effect=[0,1,observe.ANSWER_BOUND+1]):
+                self.assertFalse(observe.wait_answer(Session(),lambda label:None,'x-read-text',b'k',Path(d)/'dump.bin'))
+    def test_an_editor_that_exits_before_answering_is_not_waited_for(self):
+        class Session:
+            def send(self,data):pass
+            def pump(self,seconds):raise AssertionError('pumped a dead editor')
+            def alive(self):return False
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaisesRegex(AssertionError,'exited before answering'):
+                observe.wait_answer(Session(),lambda label:None,'x-read-text',b'k',Path(d)/'dump.bin')
     def test_all_nine_intents(self):
         for c in MANIFEST:self.assertEqual(verdict(c['name'])['kind'],'pass',c['name'])
     def test_complete_copy_but_dead_editor_is_red(self):
