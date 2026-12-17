@@ -34,6 +34,17 @@ def api():
  terminal=importlib.util.module_from_spec(spec);spec.loader.exec_module(terminal)
  return SimpleNamespace(terminal=terminal,editing=runpy.run_path(str(ROOT/"tools/editing-row"),run_name="editing_observer"),SEED=b"foo.bar  baz\n",ESC=b"\x1b")
 
+ANSWER_BOUND=10
+
+def wait_answer(s,sync,label,key,f):
+ """Send a read-only query key and wait for its answer file, at most ANSWER_BOUND seconds. The
+ editor writes the answer with a sync, which a busy disk can hold for seconds."""
+ s.send(key);end=time.monotonic()+ANSWER_BOUND
+ while not f.exists() and time.monotonic()<end:
+  assert s.alive(),'editor exited before answering'
+  s.pump(.05)
+ s.pump(.05);sync(label);return f.exists()
+
 def wait_fixture(s,vt,sync,timeout=10,needle='foo.bar  baz'):
  end=time.monotonic()+timeout
  while time.monotonic()<end:
@@ -73,10 +84,10 @@ def row(r,item,kind,root):
   def dump(label,path=True):
    for p in (dumpfile,pathfile):
     if p.exists():p.unlink()
-   take(label+'-read-text',b'\x1b[17;5~');assert dumpfile.exists(),'read-only text API failed'
+   assert wait_answer(s,sync,label+'-read-text',b'\x1b[17;5~',dumpfile),'read-only text API failed'
    data={'hex':dumpfile.read_bytes().hex(),'frame_rows':vt.rows()}
    if path:
-    take(label+'-read-path',b'\x1b[1;5Q');assert pathfile.exists(),'read-only path API failed';data['path']=pathfile.read_text()
+    assert wait_answer(s,sync,label+'-read-path',b'\x1b[1;5Q',pathfile),'read-only path API failed';data['path']=pathfile.read_text()
    result['observations'][label]=data;return bytes.fromhex(data['hex'])
   def command(label,text):
    assert s.ex(text),'command input not delivered';take(label);return s.alive()
