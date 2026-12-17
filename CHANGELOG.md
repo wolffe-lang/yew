@@ -26,8 +26,10 @@ The format follows Keep a Changelog; the port has no release yet.
   another name, shows that name, logs a warning and goes through, instead of
   asking a second time. The C editor appends the edit to the earlier
   journal, which can mix two sessions' records; this is a deliberate
-  difference. Data that appears after the file was opened still offers
-  recover, set aside or edit without recovery.
+  difference. Where journal locks are unavailable, yew cannot tell an ended
+  session from a live one, so the first edit still asks. Data that appears
+  after the file was opened still offers recover, set aside or edit without
+  recovery.
 
 ### Several carets move together, and Escape keeps one before it leaves (2026-12-10)
 
