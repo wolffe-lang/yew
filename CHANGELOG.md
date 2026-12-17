@@ -41,6 +41,27 @@ The format follows Keep a Changelog; the port has no release yet.
   125 minutes (its slowest without them was 92.7) and the families' are 180
   and 95, each at least 30 % over the slowest measured time.
 
+### The crash journal can be synced in the background (2026-12-17)
+
+- A new option, `journal.sync`, says where the crash journal is synced
+  when an undo step closes. `inline`, the default, keeps the sync on the
+  thread that reads the keyboard, as before: nothing changes unless the
+  option is set.
+- With `background`, the workspace's helper process syncs the journal,
+  one request at a time, when a step closes or when the oldest unsynced
+  edit is 50 ms old. Every edit is still written to the journal before it
+  is shown, so a crash of the editor alone loses nothing. A power loss can
+  lose at most the last 32 edits and 128 KiB of their text across all
+  files. At that limit the next edit is refused with "crash journal
+  waiting for disk: edit not applied" until the helper answers; a single
+  larger edit is synced at once on the editor's thread. A failed sync in
+  the helper fails the journal as a failed sync in the editor does.
+  Without a helper, the editor logs one warning and syncs as with
+  `inline`.
+- The option is yew's own; the C editor has no such option. Its row
+  follows the C editor's rows in the option table and in `:set`
+  completion.
+
 ### Buffers keep the names they were given, and "open as-is" sets earlier recovery data aside (2026-12-17)
 
 - A buffer keeps the name it was opened or saved under. `:w` no longer
