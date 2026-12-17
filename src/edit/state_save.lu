@@ -37,6 +37,7 @@ pub struct WsState {
     dirty: bool,
     writer: bool,
     owner_told: bool,
+    owner_busy: bool,
     owner_pid: int,
     timer: int,
     writes: int,
@@ -45,6 +46,8 @@ pub struct WsState {
     byte_paths: List[StatePath],
     wire: List[StateWire],
     owner_fd: int,
+    queue: StateQueue,
+    worker: StateWorker,
 }
 
 /// Empty state does not read or write anything.
@@ -55,6 +58,7 @@ pub fn state_new() -> WsState {
         dirty: false,
         writer: false,
         owner_told: false,
+        owner_busy: false,
         owner_pid: 0,
         timer: TIMER_NONE,
         writes: 0,
@@ -63,6 +67,8 @@ pub fn state_new() -> WsState {
         byte_paths: List[StatePath](),
         wire: List[StateWire](),
         owner_fd: -1,
+        queue: state_queue_new(),
+        worker: state_worker_new(),
     }
 }
 
@@ -154,6 +160,7 @@ fn state_lock_claim(mut s: WsState) {
     let (free, fd) = state_owner_take(owner)
     let held = state_lock_read(path)
     if !free {
+        s.owner_busy = true
         s.owner_pid = held
         util.log_info("workspace state is owned by pid {held}; this session will not save it")
         return
@@ -232,7 +239,7 @@ fn state_keep_previous(path: str) {
 }
 
 /// Emit the complete live state and atomically replace the document.
-pub fn state_save(mut ed: Ed) -> bool {
+fn state_save_inline(mut ed: Ed) -> bool {
     if !ed.state.ready || !ed.state.writer { return false }
     let path = ws.ws_state_path(ed.state.key)
     if path.len == 0 { return false }
@@ -248,20 +255,22 @@ pub fn state_save(mut ed: Ed) -> bool {
     true
 }
 
+fn state_owner_warning(mut ed: Ed) {
+    if ed.state.owner_told || !ed.state.owner_busy && ed.state.owner_pid <= 0 { return }
+    ed.state.owner_told = true
+    // Put the consequence first; the footer also carries the mode chip.
+    // The lease's detailed pid is logged by state_lock_claim.
+    ed_msg(mut ed, MSG_WARN, "this session won't be saved: another yew holds the workspace")
+}
+
 /// Mark a state mutation and arm one 2000ms timer, without sliding it.
 pub fn state_mark_dirty(mut ed: Ed) {
     if !ed.state.ready { return }
     if !ed.state.writer {
-        if !ed.state.owner_told && ed.state.owner_pid > 0 {
-            ed.state.owner_told = true
-            ed_msg(
-                mut ed,
-                MSG_WARN,
-                "workspace state is owned by pid {ed.state.owner_pid}; this session will not save it",
-            )
-        }
+        state_owner_warning(mut ed)
         return
     }
+    state_queue_dirty(mut ed.state.queue)
     ed.state.dirty = true
     if ed.state.timer != TIMER_NONE { return }
     ed.state.timer = timer_add(
@@ -275,7 +284,124 @@ pub fn state_mark_dirty(mut ed: Ed) {
 /// Loop callback; never a signal handler callback.
 pub fn state_save_timer(mut ed: Ed) {
     ed.state.timer = TIMER_NONE
-    if ed.state.dirty { let _ = state_save(mut ed) }
+    if !ed.state.dirty { return }
+    if ed.state.worker.enabled {
+        state_queue_due(mut ed.state.queue)
+    } else {
+        let _ = state_save_inline(mut ed)
+    }
+}
+
+fn state_worker_warning(mut ed: Ed) {
+    if ed.state.worker.told { return }
+    ed.state.worker.told = true
+    let msg = "workspace save helper unavailable; workspace state may not be saved"
+    util.log_warn(msg)
+    ed_msg(mut ed, MSG_WARN, msg)
+}
+
+fn state_spawn_helper(mut ed: Ed) -> bool {
+    jb_ignore_sigpipe(mut ed)
+    let path = ws.ws_state_path(ed.state.key)
+    let lease = ed.state.owner_fd
+    state_worker_spawn(mut ed.state.worker, path, lease)
+}
+
+/// Start before restore hydrates any documents. The startup path and lease
+/// bookkeeping remain synchronous; timers never fall back to inline writes.
+fn state_start_worker(mut ed: Ed) {
+    if !ed.state.ready { return }
+    if !ed.state.writer { state_owner_warning(mut ed); return }
+    ed.state.worker.enabled = true
+    if !state_spawn_helper(mut ed) {
+        state_worker_warning(mut ed)
+        ed.state.worker.retry = false
+        if !state_spawn_helper(mut ed) { ed.state.worker.lost = true }
+    }
+}
+
+fn state_worker_reaped(mut ed: Ed, slot: int) -> bool {
+    if slot != ed.state.worker.slot { return false }
+    ed.state.worker.slot = -1
+    true
+}
+
+fn state_note_result(mut ed: Ed, gen: int, result: int) {
+    let status = state_queue_ack(mut ed.state.queue, gen, result == 0)
+    if status == STATE_ACK_MISMATCH { ed.state.worker.lost = true; return }
+    if status == STATE_ACK_OK {
+        ed.state.writes += 1
+    } else if status == STATE_ACK_FIRST_FAILURE {
+        let path = ws.ws_state_path(ed.state.key)
+        if result == 2 {
+            util.log_warn("workspace state was renamed but could not be synced: {path}")
+            ed_msg(mut ed, MSG_WARN, "workspace state may not survive a crash (sync failed)")
+        } else {
+            util.log_warn("cannot write {path}")
+            ed_msg(mut ed, MSG_WARN, "workspace state was not saved (write failed)")
+        }
+    }
+    ed.state.dirty = state_queue_pending(ed.state.queue)
+}
+
+fn state_pump(mut ed: Ed) {
+    if !ed.state.worker.enabled { return }
+    let (received, gen, result) = state_worker_read(mut ed.state.worker)
+    if received {
+        if gen == 0 && !ed.state.worker.ready && result == 0 {
+            ed.state.worker.ready = true
+        } else {
+            state_note_result(mut ed, gen, result)
+        }
+    }
+    if ed.state.worker.lost {
+        if ed.state.worker.to_child >= 0 || ed.state.worker.from_child >= 0 {
+            state_worker_close_pipes(mut ed.state.worker)
+            if ed.state.worker.slot >= 0 { os_kill(ed.state.worker.slot) else |_| {} }
+        }
+        let active = ed.state.queue.active
+        if active != 0 {
+            let _ = state_queue_ack(mut ed.state.queue, active, false)
+            state_queue_due(mut ed.state.queue)
+        }
+        state_worker_warning(mut ed)
+        if ed.state.worker.slot < 0 && ed.state.worker.retry {
+            ed.state.worker.retry = false
+            let _ = state_spawn_helper(mut ed)
+        }
+    }
+    if !ed.state.worker.ready || ed.state.worker.lost { return }
+    let next = state_queue_begin(mut ed.state.queue)
+    if next != 0 {
+        state_wire_prune(mut ed)
+        let body = state_emit_limited(ed, STATE_WIRE_MAX) else {
+            state_note_result(mut ed, next, 1)
+            return
+        }
+        state_worker_send(mut ed.state.worker, next, take body)
+    }
+    state_worker_write(mut ed.state.worker)
+}
+
+fn state_drain(mut ed: Ed, deadline: int) -> bool {
+    let final = state_queue_final(mut ed.state.queue)
+    ed.state.dirty = true
+    while now_ms() < deadline {
+        state_pump(mut ed)
+        if ed.state.queue.durable == final { return true }
+        if ed.state.worker.lost && ed.state.worker.slot < 0 && !ed.state.worker.retry { break }
+        if ed.state.queue.active == 0 && !ed.state.queue.due { break }
+        job_reap(mut ed)
+        time_sleep_ms(5)
+    }
+    false
+}
+
+/// Explicit save reports its own generation; it cannot overtake autosave.
+pub fn state_save(mut ed: Ed) -> bool {
+    if !ed.state.ready || !ed.state.writer { return false }
+    if !ed.state.worker.enabled { return state_save_inline(mut ed) }
+    state_drain(mut ed, state_queue_drain_end(now_ms()))
 }
 
 /// Forget identity tokens before replacing their retained document owner.
@@ -306,12 +432,23 @@ pub fn state_dispose(mut ed: Ed) {
         let _ = timer_cancel(mut ed.timers, ed.state.timer)
         ed.state.timer = TIMER_NONE
     }
+    state_worker_close_pipes(mut ed.state.worker)
+    let helper_still_owns = ed.state.worker.slot >= 0
+    ed.state.worker.enabled = false
     if ed.state.writer {
         ed.state.writer = false
         let path = ws.ws_lock_path(ed.state.key)
-        if path.len != 0 && state_lock_read(path) == os_pid() { fs_remove(path) else |_| {} }
+        if !helper_still_owns && path.len != 0 && state_lock_read(path) == os_pid() {
+            fs_remove(path) else |_| {}
+        }
     }
-    state_owner_release(ed.state.owner_fd)
+    if helper_still_owns {
+        // Closing our copy is not LOCK_UN: a blocked helper's inherited
+        // copy must bar the next writer until it cannot publish.
+        sw_close(ed.state.owner_fd)
+    } else {
+        state_owner_release(ed.state.owner_fd)
+    }
     ed.state.owner_fd = -1
     state_retained_clear(mut ed)
     ed.state.literals = ws.state_literals()
@@ -321,7 +458,22 @@ pub fn state_dispose(mut ed: Ed) {
 
 /// Clean quit and TERM/HUP save even when no structural change was dirty.
 pub fn state_close(mut ed: Ed) {
-    if ed.state.ready && ed.state.writer { let _ = state_save(mut ed) }
+    if ed.state.ready && ed.state.writer && ed.state.worker.enabled {
+        let deadline = state_queue_drain_end(now_ms())
+        if !state_drain(mut ed, deadline) {
+            ed.state_close_warning = true
+            util.log_warn("workspace state did not finish saving before exit")
+        }
+        state_worker_close_pipes(mut ed.state.worker)
+        while ed.state.worker.slot >= 0 && now_ms() < deadline {
+            job_reap(mut ed)
+            if ed.state.worker.slot >= 0 { time_sleep_ms(5) }
+        }
+        // EOF cancels unsent work. If the helper is already publishing, its
+        // inherited lock prevents another editor from overtaking it.
+    } else if ed.state.ready && ed.state.writer {
+        let _ = state_save_inline(mut ed)
+    }
     state_dispose(mut ed)
 }
 
