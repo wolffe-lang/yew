@@ -14,6 +14,11 @@ if not pid:
     os.close(w)
     assert os.read(r, 1) == b'y'
     os.close(r)
+    # Start the editor as a job-control shell starts a job, whatever this
+    # runner inherited: no signal blocked, the stop signals at their default.
+    signal.pthread_sigmask(signal.SIG_SETMASK, ())
+    for sig in (signal.SIGTSTP, signal.SIGTTIN, signal.SIGTTOU, signal.SIGCONT):
+        signal.signal(sig, signal.SIG_DFL)
     os.execve(exe, [exe, *sys.argv[1:]], os.environ)
 os.close(r)
 (root/'editor.pid').write_text(str(pid))
