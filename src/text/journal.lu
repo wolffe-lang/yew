@@ -61,11 +61,42 @@ pub const JERR_INVAL: int = 2
 /// Any other failure.
 pub const JERR_IO: int = 3
 
+/// The append or sync failed after the journal opened.
+pub const JERR_APPEND: int = 4
+
+/// The transaction barrier failed.
+pub const JERR_SYNC: int = 5
+
+/// The journal structure or a record was invalid.
+pub const JERR_DAMAGED: int = 6
+
+/// Short enough for the footer, with the full path in the log.
+pub fn journal_reason(reason: int) -> str {
+    match reason {
+        1 => "busy in this editor",
+        2 => "invalid path",
+        4 => "append failed; recovery off",
+        5 => "sync failed; recovery off",
+        6 => "damaged journal",
+        _ => "I/O error",
+    }
+}
+
+fn journal_refused(realpath: str, reason: int, stage: str) -> (Journal, int) {
+    let name = if realpath.len == 0 then "<empty>" else realpath
+    util.log_error("crash journal {stage}: {journal_reason(reason)}: {name}")
+    var j = journal_none()
+    j.reason = reason
+    (j, reason)
+}
+
 /// An open journal (`Journal`, `journal.c:48-59`); `open` false is C's
 /// `NULL`. The `FileMeta` C borrows to clear `journal_pinned` is the
 /// caller's: `journal_discard` answers whether to clear it.
 pub struct Journal {
     fd: int,
+    source: str,
+    reason: int,
     path: str,
     base_path: str,
     dir: str,
@@ -78,6 +109,8 @@ pub struct Journal {
 pub fn journal_none() -> Journal {
     Journal {
         fd: -1,
+        source: "",
+        reason: JERR_OK,
         path: "",
         base_path: "",
         dir: "",
@@ -445,20 +478,18 @@ fn header_bytes(realpath: str, meta: FileMeta, base_kind: int, base_crc: int) ->
 /// when the base is a hard link to the file.
 pub fn journal_open(mut reg: JournalSet, realpath: str, mut m: FileMeta) -> (Journal, int) {
     if realpath.len == 0 {
-        return (journal_none(), JERR_INVAL)
+        return journal_refused(realpath, JERR_INVAL, "open")
     }
     let dir = journal_dir() else {
-        util.log_error("cannot create crash journal directory: no state directory")
-        return (journal_none(), JERR_IO)
+        return journal_refused(realpath, JERR_IO, "no state directory")
     }
     if !util.mkdirs(dir, 448) {
-        util.log_error("cannot create crash journal directory: {dir}")
-        return (journal_none(), JERR_IO)
+        return journal_refused(realpath, JERR_IO, "create directory {dir}")
     }
     let path = journal_path(dir, realpath)
     let base_path = "{path}.base"
     if registry_has(reg, path) {
-        return (journal_none(), JERR_BUSY)
+        return journal_refused(realpath, JERR_BUSY, "open")
     }
     var created = true
     var fd = fs_open_perm(path, 4, 384) else |e| match e {
@@ -483,13 +514,13 @@ pub fn journal_open(mut reg: JournalSet, realpath: str, mut m: FileMeta) -> (Jou
         }
     }
     if fd < 0 {
-        util.log_error("cannot open crash journal {path}")
-        return (journal_none(), JERR_IO)
+        return journal_refused(realpath, JERR_IO, "open {path}")
     }
     // No advisory lock in wolf 0.2.33 (C `lock_journal` here): a second
     // process is not refused. The in-process owner check above stands.
     var base_kind = BASE_NONE
     if created {
+        var stage = "create base"
         var ok = preserve_stale_path(base_path, dir, -1, -1, "orphaned journal base")
         var base_crc = 0
         if ok {
@@ -499,11 +530,13 @@ pub fn journal_open(mut reg: JournalSet, realpath: str, mut m: FileMeta) -> (Jou
             base_crc = crc
         }
         if ok {
+            stage = "write header"
             fs_write_chunk(fd, header_bytes(realpath, m, base_kind, base_crc)) else {
                 ok = false
             }
         }
         if ok && (!fsync_full(fd) || !fsync_directory(dir)) {
+            stage = "sync header or directory"
             ok = false
         }
         if !ok {
@@ -512,7 +545,7 @@ pub fn journal_open(mut reg: JournalSet, realpath: str, mut m: FileMeta) -> (Jou
             if base_kind != BASE_NONE {
                 let _ = remove_quiet(base_path)
             }
-            return (journal_none(), JERR_IO)
+            return journal_refused(realpath, JERR_IO, stage)
         }
     }
     var base_link = false
@@ -529,6 +562,8 @@ pub fn journal_open(mut reg: JournalSet, realpath: str, mut m: FileMeta) -> (Jou
     (
         Journal {
             fd: fd,
+            source: realpath,
+            reason: JERR_OK,
             path: path,
             base_path: base_path,
             dir: dir,
@@ -548,7 +583,8 @@ pub fn journal_record(mut j: Journal, op: int, off: int, b: List[byte], lo: int,
     }
     if op != JOURNAL_INS && op != JOURNAL_DEL {
         j.failed = true
-        util.log_error("invalid crash journal record")
+        j.reason = JERR_DAMAGED
+        util.log_error("invalid crash journal record: {j.source}")
         return false
     }
     let n = hi - lo
@@ -564,7 +600,8 @@ pub fn journal_record(mut j: Journal, op: int, off: int, b: List[byte], lo: int,
     put_u32_le(mut rec, crc32_of(rec, 0, rec.len))
     fs_write_chunk(j.fd, rec) else {
         j.failed = true
-        util.log_error("cannot append crash journal {j.path}")
+        j.reason = JERR_APPEND
+        util.log_error("cannot append crash journal {j.path}: {j.source}")
         return false
     }
     true
@@ -578,7 +615,8 @@ pub fn journal_sync(mut j: Journal) -> bool {
     }
     if !fsync_full(j.fd) {
         j.failed = true
-        util.log_error("cannot sync crash journal {j.path}")
+        j.reason = JERR_SYNC
+        util.log_error("cannot sync crash journal {j.path}: {j.source}")
         return false
     }
     true
