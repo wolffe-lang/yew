@@ -7,6 +7,7 @@ import io
 import json
 import mmap
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -330,13 +331,41 @@ def no_build_families(work):
 
 
 WORKFLOWS = {
-    # ci.yml with the trunk push lookup: the legs job reads runs, names its tree and hands its
-    # The macOS harness build moved unchanged to its own job.
-    ".github/workflows/ci.yml": "e56f4601c59c9905c4bcd4bb77fccc11a54b7e92f2e280a8ce3256776bc559ad",
+    # The CI digest predates the fan-out cap and plant admission. Keep it as
+    # an independent witness that scheduling did not change the work.
+    ".github/workflows/ci.yml": "e92bfc5d547629a3b67390be346fd806a13984652760cb487d3a30368cd1dd15",
     ".github/workflows/toyvm.yml": "dd36e8c9db62dfe80a252f6a064524b528762d0a48646984fbca54a7d70dd89f",
     ".github/workflows/float-hosts.yml": "8cf81c1fa1b90dd0b994ab270e4f3d5f6d279955219ed09aae7ef6aab34f9efb",
 }
 JOBS = {"port", "unit", "macos-unit", "fuzz", "checked-cases", "oracle", "oracle-cmdcomp", "macos-cmdcomp", "macos-fuzz", "macos-perf"}
+
+
+def original_ci_workload(text):
+    """Undo only scheduling changes; fanout-test.py checks their semantics."""
+    text = text.replace(", ready_for_review, labeled,", ", labeled,", 1)
+    text = text.replace("      - name: the runner budget, plant selector, and merge leaves\n"
+                        "        run: python3 -I ci/fanout-test.py\n", "", 1)
+    for output in ("suites", "exclude"):
+        text = text.replace("      %s: ${{ steps.legs.outputs.%s }}\n" % (output, output), "", 1)
+    old_if = {
+        "macos-unit": "contains(needs.legs.outputs.matrix_port, 'macos-latest')",
+        "oracle-cmdcomp": "contains(needs.legs.outputs.matrix_oracle, 'ubuntu-24.04')",
+        "macos-cmdcomp": "contains(needs.legs.outputs.matrix_oracle, 'macos-latest')",
+        "macos-fuzz": "needs.legs.outputs.macos_fuzz == 'true'",
+        "macos-perf": "needs.legs.outputs.macos_perf == 'true'",
+    }
+    parts = re.split(r"(^  [a-z][a-z0-9-]*:\n)", text, flags=re.M)
+    for i in range(1, len(parts), 2):
+        job, body = parts[i].strip()[:-1], parts[i + 1]
+        gate = "contains(fromJSON(needs.legs.outputs.suites || '[]'), '%s')" % job
+        if job in ("oracle-cmdcomp", "macos-cmdcomp"):
+            body = body.replace("    needs: [legs, port]\n", "    needs: legs\n", 1)
+            gate = "!cancelled() && needs.legs.result == 'success' && " + gate
+        was = "    if: ${{ %s }}\n" % old_if[job] if job in old_if else ""
+        body = body.replace("    if: ${{ %s }}\n" % gate, was, 1)
+        body = re.sub(r"^      max-parallel: [^\n]+\n", "", body, count=1, flags=re.M)
+        parts[i + 1] = body.replace("        exclude: ${{ fromJSON(needs.legs.outputs.exclude || '[]') }}\n", "", 1)
+    return "".join(parts)
 
 
 def workflow_workload(text):
@@ -387,10 +416,10 @@ def float_hosts_controls(text):
 
 
 def workflow_controls():
-    import re
     for path, digest in WORKFLOWS.items():
         text = (ROOT / path).read_text()
-        assert workflow_workload(text) == digest, "build-memory-workload-preserved " + path
+        workload = original_ci_workload(text) if path.endswith("ci.yml") else text
+        assert workflow_workload(workload) == digest, "build-memory-workload-preserved " + path
         if path.endswith("float-hosts.yml"):
             float_hosts_controls(text)
             continue
@@ -408,7 +437,7 @@ def workflow_controls():
                 assert "          path: ${{ runner.temp }}/yew-build-memory/" in block
         assert reporters == (JOBS if path.endswith("ci.yml") else {"collector"}), reporters
         if path.endswith("ci.yml"):
-            broken = text.replace("        run: tools/build --all", "        run: tools/build --native", 1)
+            broken = workload.replace("        run: tools/build --all", "        run: tools/build --native", 1)
             assert workflow_workload(broken) != digest, "native-build mutation was accepted"
     # Existing planner/split guards are pure controls, never compiler builds.
     for name in ("legs-test.py", "macos-split-test.py"):
