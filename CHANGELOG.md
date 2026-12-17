@@ -5,6 +5,32 @@ The format follows Keep a Changelog; the port has no release yet.
 
 ## Unreleased
 
+### Buffers keep the names they were given, and "open as-is" sets earlier recovery data aside (2026-12-17)
+
+- A buffer keeps the name it was opened or saved under. `:w` no longer
+  renames it to the file's full path, and Save As names it as the new name
+  was typed, as the C editor does. A missing file opened as `new` keeps
+  that tab and buffer name. Whether two names are one file is still decided
+  by the file itself (its device and inode, or its resolved name while it
+  does not exist), so `./new` and the full path find the same buffer.
+- Saving writes the file the buffer was loaded from or last saved to, even
+  after the working directory changes. The C editor writes the name again,
+  which can reach a different file after a directory change; this is a
+  deliberate difference.
+- The workspace state records each file's full resolved path, not the name
+  shown. The C editor records the name, so a buffer saved under a relative
+  name would be restored relative to wherever the editor starts next; this
+  is a deliberate difference.
+- Answering the recovery question at open with Escape ("open as-is") now
+  counts as consent. The first edit keeps the earlier recovery data under
+  another name, shows that name, logs a warning and goes through, instead of
+  asking a second time. The C editor appends the edit to the earlier
+  journal, which can mix two sessions' records; this is a deliberate
+  difference. Where journal locks are unavailable, yew cannot tell an ended
+  session from a live one, so the first edit still asks. Data that appears
+  after the file was opened still offers recover, set aside or edit without
+  recovery.
+
 ### Several carets move together, and Escape keeps one before it leaves (2026-12-10)
 
 - With several carets, every motion now moves every caret: the arrows, the

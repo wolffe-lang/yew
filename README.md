@@ -219,6 +219,12 @@ to recover it, `s` to set it aside, or `e` to edit without crash recovery
 until you save. The log records where yew put the old journal. Choose `e`
 only if you accept that a crash can lose your new edits.
 
+If yew asks about recovery data when you open a file and you press Escape
+to open it as it is, your first edit keeps that data under another name in
+the journal directory. Yew shows the name, logs it, and accepts the edit
+without asking again. Where journal locks are unavailable, the first edit
+asks instead, since yew cannot tell whether that data's session has ended.
+
 If another yew already holds the journal, the first edit asks you to choose
 `r` for read-only or `e` to edit without recovery. Escape chooses read-only.
 After the other editor finishes, use `:journal-retry`. The number in the
