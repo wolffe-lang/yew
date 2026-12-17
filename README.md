@@ -336,8 +336,16 @@ caret, and so does Escape (below).
 Injected-byte tests establish application behavior;
 physical terminal forwarding is separate. During a physical byte capture,
 a missing chord is recorded as not received; injected bytes do not establish
-whether a desktop intercepted it. Ctrl-click still opens the existing menu;
-definition navigation is a separate change.
+whether a desktop intercepted it.
+
+**Go to Definition.** Ctrl+left-click on document text jumps to the
+clicked symbol's definition when the language server can find it. `g d`
+in Line mode searches at the caret. Ctrl+Shift+left-click and right-click
+open the context menu, which also offers Go to Definition. Ctrl+left-click
+outside a document still opens the context menu. If a terminal on macOS
+reports a physical Ctrl+click as a right-click, yew opens the context menu;
+use `g d` to jump to the definition. These gestures act on the mouse
+report that reaches yew.
 
 **Several carets move together.** While more than one caret is active, every
 motion moves every caret: the arrows, the word and line motions, Home and

@@ -35,13 +35,20 @@ while True:
         continue
     if method == 'initialize':
         result = {'capabilities': {'textDocumentSync': 1, 'definitionProvider': True,
-                                  'positionEncoding': 'utf-16'}}
+                                  'referencesProvider': True, 'positionEncoding': 'utf-16'}}
     elif method == 'textDocument/definition':
-        result = [{'uri': os.environ['SELECTION_LSP_TARGET'],
-                   'range': {'start': {'line': 0, 'character': 0},
-                             'end': {'line': 0, 'character': 17}}}]
+        result = [] if os.environ.get('SELECTION_LSP_EMPTY') else [
+            {'uri': os.environ['SELECTION_LSP_TARGET'],
+             'range': {'start': {'line': 0, 'character': 0}, 'end': {'line': 0, 'character': 17}}}]
+    elif method == 'textDocument/references':
+        result = [{'uri': request['params']['textDocument']['uri'],
+                   'range': {'start': {'line': 3, 'character': 11},
+                             'end': {'line': 3, 'character': 16}}}]
     else:
         result = None
-    response = json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'result': result}).encode()
+    message = {'jsonrpc': '2.0', 'id': request['id'], 'result': result}
+    with open(os.environ['SELECTION_LSP_REPLIES'], 'a') as f:
+        f.write(json.dumps(message) + '\n')
+    response = json.dumps(message).encode()
     sink.write(b'Content-Length: ' + str(len(response)).encode() + b'\r\n\r\n' + response)
     sink.flush()

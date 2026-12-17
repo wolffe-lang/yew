@@ -7,6 +7,7 @@ There is no xfail conversion. --self-test judges the observer, not the editor.
 Use the repository runtime and a binary built from its unchanged source tree.
 """
 import argparse
+import errno
 import fcntl
 import json
 import os
@@ -26,6 +27,15 @@ sys.path.insert(0, str(HERE))
 from terminal import VT, sgr_events
 
 SEED = 'alpha beta gamma\nsecond line\nthird line\n'
+ENUM_SEED = (HERE/'enum-reference.lu').read_text()
+MENU_CASES = ('ctrl-shift-click-menu', 'right-click-menu', 'ctrl-click-tab-menu')
+NO_SERVER_CASES = ('ctrl-click-definition-no-server', 'keyboard-definition-no-server')
+ACK_FRAME_CASES = ('cut-internal-paste', 'right-click-menu')
+DEFINITION_CASES = (
+    'ctrl-click-definition', 'ctrl-click-definition-outside', 'ctrl-click-definition-dirty',
+    'ctrl-click-definition-no-result', 'ctrl-click-definition-empty-row',
+    'ctrl-click-definition-no-server',
+)
 ESC = b'\x1b'
 SHIFT_RIGHT = b'\x1b[1;2C'
 CA_UP, CA_DOWN = b'\x1b[1;7A', b'\x1b[1;7B'
@@ -37,8 +47,8 @@ CASES = [
     'cut-origin-I', 'replace-typing-origin-I', 'h-selects-current-line',
     'alt-click-add-cursor', 'ctrl-alt-down-I', 'ctrl-alt-up-I',
     'ctrl-alt-repeat-frontier', 'keyboard-definition-control',
-    'ctrl-click-definition', 'ctrl-shift-click-menu', 'right-click-menu',
-    'ctrl-shift-duplicate-menu',
+    *DEFINITION_CASES, *MENU_CASES, 'keyboard-definition-no-server',
+    'references-enum-keyboard', 'references-enum-menu', 'mouse-gesture-help', 'ctrl-shift-duplicate-menu',
     'selection-sgr-ghostty', 'selection-sgr-ghostty-ssh', 'selection-sgr-256',
     'selection-sgr-console', 'selection-sgr-nocolor',
 ]
@@ -103,49 +113,74 @@ class Infra(Exception):
     pass
 
 class Session:
-    def __init__(self, binary, runtime, root, colors='256', lsp=False, terminal=None):
+    def __init__(self, binary, runtime, root, colors='256', terminal=None, case=''):
         self.root = root
+        self.ack_frames = case in ACK_FRAME_CASES
         root.mkdir(parents=True, exist_ok=False)
-        (root/'home').mkdir()
-        (root/'bin').mkdir()
-        self.file = root/('source.lu' if lsp else 'source.txt')
-        self.file.write_text(SEED)
-        env = {'PATH': str(root/'bin')+':/usr/bin:/bin', 'HOME': str(root/'home'),
+        self.has_server = (case in (*DEFINITION_CASES, *MENU_CASES, 'keyboard-definition-control')
+                           or case.startswith('references-enum-')) and case not in NO_SERVER_CASES
+        self.enum = case.startswith('references-enum-')
+        self.workspace = root/'project' if self.has_server else root
+        if self.has_server:
+            self.workspace.mkdir()
+        for name in ('home', 'bin', 'tmp'):
+            (root/name).mkdir()
+        self.file = self.workspace/('source.lu' if self.has_server or case.endswith('-no-server') else 'source.txt')
+        self.file.write_text(ENUM_SEED if self.enum else SEED)
+        path = str(root/'bin')
+        if case not in NO_SERVER_CASES:
+            path += ':/usr/bin:/bin'
+        env = {'PATH': path, 'HOME': str(root/'home'),
                'XDG_CONFIG_HOME': str(root/'home'/'config'),
-               'XDG_STATE_HOME': str(root/'home'/'state'), 'SHELL': '/bin/sh',
+               'XDG_STATE_HOME': str(root/'home'/'state'),
+               'XDG_CACHE_HOME': str(root/'home'/'cache'), 'TMPDIR': str(root/'tmp'),
+               'SHELL': '/bin/sh', 'YEW_LOG': str(root/'yew.log'),
                'TERM': 'xterm-256color', 'LANG': 'C.UTF-8',
                'YEW_COLORS': colors, 'YEW_RUNTIME_DIR': str(runtime),
                'YEW_CLIPBOARD': 'none', 'YEW_OSC52': 'off'}
         if terminal is not None:
             del env['YEW_COLORS']
             env.update(terminal)
-        if lsp:
-            target = root/'target.txt'
+        if self.has_server:
+            target = self.workspace/'target.txt'
+            if case == 'ctrl-click-definition-outside':
+                (root/'lib').mkdir()
+                target = root/'lib'/'target.txt'
             target.write_text('DEFINITION_TARGET\n')
+            self.target = target
             wrapper = root/'bin'/'wolf'
             wrapper.write_text('#!'+sys.executable+' -I\n'+(HERE/'fake-lsp.py').read_text())
             wrapper.chmod(0o755)
             env['SELECTION_LSP_LOG'] = str(root/'lsp.jsonl')
+            env['SELECTION_LSP_REPLIES'] = str(root/'lsp-replies.jsonl')
             env['SELECTION_LSP_TARGET'] = target.as_uri()
+            if case == 'ctrl-click-definition-no-result':
+                env['SELECTION_LSP_EMPTY'] = '1'
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
-            os.chdir(root)
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack('HHHH',24,80,0,0))
+            os.chdir(self.workspace)
             os.execve(str(binary), [str(binary), '--no-workspace-config', str(self.file)], env)
         (root/'pid').write_text(str(self.pid)+'\n')
-        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack('HHHH',24,80,0,0))
         self.vt, self.raw, self.counter = VT(), bytearray(), 0
         self.eof = False
         self.rss_peak = 0
         self.last_rss = 0
         self.status = None
-        self.take('startup', seconds=2)
         try:
-            hits = [(y,r.index('alpha beta gamma')) for y,r in enumerate(self.vt.rows()) if 'alpha beta gamma' in r]
-            if len(hits) != 1 or not self.mode('L'):
+            self.take('startup', seconds=2)
+            marker = 'enum Choice' if self.enum else 'alpha beta gamma'
+            if not self.frame_ready('await-startup', lambda: self.mode('L') and marker in self.screen()):
+                raise Infra('startup/fixture control missing')
+            hits = [(y,r.index(marker)) for y,r in enumerate(self.vt.rows()) if marker in r]
+            if len(hits) != 1:
                 raise Infra('startup/fixture control missing')
             self.y, self.x = hits[0]
-        except BaseException:
-            self.close()
+        except (Infra, OSError, ValueError, IndexError) as error:
+            try:
+                self.close()
+            except (Infra, OSError, ValueError, IndexError) as cleanup:
+                raise Infra(f'{error}; cleanup: {cleanup}') from error
             raise
 
     def mode(self, mode):
@@ -188,7 +223,9 @@ class Session:
             if ready:
                 try:
                     b=os.read(self.fd,65536)
-                except OSError:
+                except OSError as error:
+                    if error.errno != errno.EIO:  # Linux PTY master EOF.
+                        raise
                     self.eof=True
                     break
                 if not b:
@@ -204,53 +241,234 @@ class Session:
             raise Infra('unsupported/truncated VT output: '+str(error)) from error
         return bytes(part)
 
+    def click_cell(self, cb, x, y):
+        self.take('click',f'\x1b[<{cb};{x + 1};{y + 1}M\x1b[<{cb};{x + 1};{y + 1}m'.encode(),.5)
+
     def click(self, cb, line=0, col=0):
-        x,y=self.x+col+1,self.y+line+1
-        self.take('click',f'\x1b[<{cb};{x};{y}M\x1b[<{cb};{x};{y}m'.encode(),.5)
+        self.click_cell(cb, self.x + col, self.y + line)
+
+    def screen(self):
+        return '\n'.join(self.vt.rows())
+
+    def await_condition(self, label, predicate, seconds=4):
+        end = time.monotonic() + seconds
+        while not predicate() and not self.eof and time.monotonic() < end:
+            self.take(label, seconds=.15)
+        return predicate()
+
+    def frame_ready(self, label, predicate):
+        # These two interactive rows send a second gesture only after the
+        # first has painted. Expiration still fails the original predicate.
+        return self.await_condition(label, predicate, seconds=2) if self.ack_frames else predicate()
+
+    def document_menu(self):
+        return all(item in self.screen() for item in ('Cut', 'Copy', 'Paste'))
+
+    def request(self, method):
+        return [r for r in self.lsp_requests() if r.get('method') == method]
+
+    def lsp_ready(self):
+        if not self.await_condition('await-lsp', lambda: self.request('textDocument/didOpen')):
+            raise Infra('fake LSP did not receive didOpen')
+
+    def reply(self, request):
+        replies = self.lsp_messages('lsp-replies.jsonl')
+        return next((r for r in replies if r['id'] == request['id']), None)
 
     def selected(self):
         self.take('insert',b'i')
-        if not self.mode('I'):
+        if not self.frame_ready('await-insert', lambda: self.mode('I')):
             raise Infra('insert mode control missing')
         self.take('select',SHIFT_RIGHT*5)
-        if not self.mode('H') or '1:6' not in self.vt.rows()[23]:
+        if not self.frame_ready('await-selection', lambda: self.mode('H') and '1:6' in self.vt.rows()[23]):
             raise Infra('selection state control missing')
 
     def normalize_insert(self):
         self.take('escape-one',ESC,.35)
-        self.take('escape-two',ESC,.35)
-        if not self.mode('L'):
+        if not self.ack_frames:
+            self.take('escape-two',ESC,.35)
+        if not self.frame_ready('await-line-mode', lambda: self.mode('L')):
             raise Infra('cannot normalize to line mode')
         self.take('insert-again',b'i')
+        if self.ack_frames and not self.frame_ready('await-reenter-insert', lambda: self.mode('I')):
+            raise Infra('could not reenter Insert')
+
+    def lsp_messages(self, name):
+        path = self.root/name
+        if not path.exists():
+            return []
+        # Ignore only an in-progress final line from the paired subprocess.
+        return [json.loads(line) for line in path.read_bytes().splitlines(keepends=True)
+                if line.endswith(b'\n')]
 
     def lsp_requests(self):
-        path=self.root/'lsp.jsonl'
-        return [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
+        return self.lsp_messages('lsp.jsonl')
+
+    def quit_from_frame(self):
+        self.take('quit-leave-overlay', ESC, .12)
+        if not self.frame_ready('await-quit-line', lambda: self.mode('L') and not self.document_menu()):
+            raise Infra('quit did not reach Line mode without the menu')
+        self.take('quit-prompt', b':', .12)
+        if not self.frame_ready('await-quit-prompt', lambda: self.vt.rows()[23].startswith(':')):
+            raise Infra('quit command prompt did not paint')
+        self.take('quit-accept', b'q!\r', .12)
 
     def close(self):
         if self.status is not None:
             return
-        # Quit through the PTY, including from a context menu or insert selection.
-        if not self.eof:
-            for n in range(3):
-                self.take('quit-escape',ESC,.2)
-                if self.eof:
+        # Keep the master open until the editor exits; closing it first can
+        # send SIGHUP to a still-live child. Retain the raw status and wire.
+        failure = None
+        try:
+            if self.ack_frames and not self.eof:
+                self.quit_from_frame()
+            else:
+                for _ in range(3):
+                    if self.eof:
+                        break
+                    self.take('quit-escape',ESC,.2)
+                if not self.eof:
+                    self.take('quit',b':q!\r',.7)
+        except (Infra, OSError) as error:
+            failure = error
+        end = time.monotonic() + 5
+        try:
+            while True:
+                pid, status, usage = os.wait4(self.pid, os.WNOHANG)
+                if pid:
                     break
-            if not self.eof:
-                self.take('quit',b':q!\r',.7)
-        os.close(self.fd)
-        _,status,usage=os.wait4(self.pid,0)
+                if time.monotonic() >= end:
+                    os.kill(self.pid, signal.SIGKILL)
+                    _, status, usage = os.wait4(self.pid, 0)
+                    if failure is None:
+                        failure = Infra('editor did not quit before the reap deadline')
+                    break
+                if self.eof or failure is not None:
+                    time.sleep(.02)
+                else:
+                    try:
+                        self.take('quit-drain', seconds=.1)
+                    except (Infra, OSError) as error:
+                        failure = error
+        finally:
+            os.close(self.fd)
         self.status=status
         (self.root/'full.bin').write_bytes(self.raw)
         (self.root/'metrics.json').write_text(json.dumps({'pid':self.pid,'status':status,
-            'rss_peak_kib':self.rss_peak,'cpu_seconds':usage.ru_utime+usage.ru_stime},indent=2))
+            'exit_code':os.waitstatus_to_exitcode(status), 'rss_peak_kib':self.rss_peak,
+            'cpu_seconds':usage.ru_utime+usage.ru_stime},indent=2))
+        if failure is not None:
+            raise failure
         if status:
-            raise Infra('child exit status '+str(status))
+            raise Infra(f'child exit {os.waitstatus_to_exitcode(status)} (wait status {status})')
 
 
 def require(condition, detail):
     if not condition:
         raise AssertionError(detail)
+
+
+def navigation_contract(name, s):
+    method = 'textDocument/definition'
+    menu_visible = s.document_menu
+    if s.has_server:
+        s.lsp_ready()
+    if name in MENU_CASES:
+        if name == 'ctrl-click-tab-menu':
+            x = s.vt.rows()[0].find(s.file.name)
+            if x < 0:
+                raise Infra('source tab missing from the strip')
+            s.click_cell(16, x, 0)
+            require('New Tab' in s.screen(), 'Ctrl-click did not open the tab menu')
+        else:
+            s.click(20 if name == 'ctrl-shift-click-menu' else 2, line=1, col=2)
+            require(s.frame_ready('await-document-menu', menu_visible), 'document context menu missing')
+        require(not s.request(method), 'context gesture sent a definition request')
+        return
+    if name.startswith('references-enum-'):
+        reference_contract(name, s)
+        return
+    if name == 'ctrl-click-definition-empty-row':
+        before = (s.vt.y, s.vt.x)
+        s.click(16, line=6, col=2)
+        require(not menu_visible() and not s.request(method), 'empty row opened a menu or queried the old caret')
+        require((s.vt.y, s.vt.x) == before, 'empty row moved the caret')
+        return
+    if name in NO_SERVER_CASES:
+        startup_error = 'wolf: No such file or directory'
+        if startup_error not in s.screen():
+            raise Infra('missing executable startup control absent')
+        # Both gestures start with the same sticky startup error on screen.
+        # A new command must be able to show its own refusal.
+        if name == 'ctrl-click-definition-no-server':
+            s.click(16, line=1, col=2)
+        else:
+            s.click(0, line=1, col=2)
+            s.take('definition-key', b'gd')
+        require(not menu_visible(), 'definition with no server opened a menu')
+        require('no ready LSP server' in s.screen(), 'definition did not report the missing server')
+        require(s.body() == 'alpha beta gamma', 'definition with no server changed documents')
+        return
+    if name == 'ctrl-click-definition-dirty':
+        s.take('dirty-source', b'iomega ')
+        if s.body() != 'omega alpha beta gamma' or s.file.read_text() != SEED:
+            raise Infra('unsaved buffer control missing')
+    if name == 'keyboard-definition-control':
+        s.take('definition-key', b'gd')
+        position = {'line': 0, 'character': 0}
+    else:
+        s.click(16, line=1, col=2)
+        position = {'line': 1, 'character': 2}
+        require(not menu_visible(), 'definition gesture opened the context menu')
+    require(s.await_condition('await-definition', lambda: s.request(method)), 'definition request missing')
+    requests = s.request(method)
+    require(len(requests) == 1, 'one click must send exactly one definition request')
+    request = requests[0]
+    require(request['params'] == {'textDocument': {'uri': s.file.as_uri()}, 'position': position},
+            'definition used the wrong buffer or caret')
+    if name == 'ctrl-click-definition-no-result':
+        require(s.await_condition('await-no-definition', lambda: 'no definition found' in s.screen()),
+                'empty result was not reported')
+        require(s.reply(request)['result'] == [] and s.body() == 'alpha beta gamma',
+                'empty result changed documents')
+        return
+    require(s.await_condition('await-jump', lambda: 'DEFINITION_TARGET' in s.screen()),
+            'definition did not open the server target')
+    require(s.reply(request)['result'][0]['uri'] == s.target.as_uri(), 'definition fixture sent the wrong target')
+    if name == 'ctrl-click-definition-outside':
+        require(not s.target.is_relative_to(s.workspace), 'target was not outside the workspace')
+    if name == 'ctrl-click-definition-dirty':
+        changes = s.lsp_requests()
+        updates = [r for r in changes[:changes.index(request)] if r.get('method') == 'textDocument/didChange']
+        require(updates and updates[-1]['params']['contentChanges'] == [{'text': 'omega '+SEED}],
+                'definition ran before the dirty bytes reached the server')
+        require(s.file.read_text() == SEED, 'definition saved the dirty file')
+
+
+def reference_contract(name, s):
+    method = 'textDocument/references'
+    col = ENUM_SEED.splitlines()[0].index('First')
+    if name == 'references-enum-menu':
+        s.click(2, col=col)
+        rows = [(r.index('Find References...'), y) for y, r in enumerate(s.vt.rows())
+                if 'Find References...' in r]
+        if len(rows) != 1:
+            raise Infra('references menu control missing')
+        s.click_cell(0, *rows[0])
+    else:
+        s.take('move-to-variant', b'i' + b'\x1b[C'*col)
+        s.take('leave-insert', ESC)
+        s.take('references-key', b'gr')
+    require(s.await_condition('await-reference-request', lambda: s.request(method)), 'references request missing')
+    requests = s.request(method)
+    expect = {'textDocument': {'uri': s.file.as_uri()}, 'position': {'line': 0, 'character': col},
+              'context': {'includeDeclaration': True}}
+    require(len(requests) == 1 and requests[0]['params'] == expect, 'references sent the wrong document or position')
+    reply = s.reply(requests[0])
+    if reply is None or len(reply['result']) != 1:
+        raise Infra('fake server did not record its positive answer')
+    require(s.await_condition('await-reference-picker', lambda: 'source.lu:4:12' in s.screen()),
+            'positive server answer did not reach the references picker')
 
 
 def contract(name,s):
@@ -324,7 +542,8 @@ def contract(name,s):
         else:
             cut=name.startswith('cut-')
             s.take('cut' if cut else 'copy',b'\x18' if cut else b'\x03')
-            if cut and s.body()!=' beta gamma':raise Infra('cut extent control missing')
+            if cut and not s.frame_ready('await-cut', lambda: s.body() == ' beta gamma'):
+                raise Infra('cut extent control missing')
             if name=='copy-retains-selection':
                 require(s.mode('H') and s.body()==SEED.splitlines()[0],'copy lost selection or changed text')
             elif name=='cut-origin-I':
@@ -334,7 +553,8 @@ def contract(name,s):
                 if not cut:s.take('end-of-line',b'\x05')
                 s.take('internal-paste',b'\x16')
                 expected=SEED.splitlines()[0] if cut else SEED.splitlines()[0]+'alpha'
-                require(s.body()==expected,'Ctrl-V did not paste internal register without backend')
+                require(s.frame_ready('await-internal-paste', lambda: s.body() == expected),
+                        'Ctrl-V did not paste internal register without backend')
     elif name=='h-selects-current-line':
         s.take('highlight',b'h')
         if not s.mode('H'):raise Infra('H control missing')
@@ -351,6 +571,15 @@ def contract(name,s):
         s.take('type-at-cursors',b'Z')
         require(s.body()=='Zalpha beta gamma' and s.body(1)=='Zsecond line','edit did not reach both independent carets')
         if name=='ctrl-alt-repeat-frontier':require(s.body(2)=='Zthird line','repeated add did not grow to third line')
+    elif name=='mouse-gesture-help':
+        s.take('open-keys-help', b'\x1b?')
+        if not s.await_condition('await-keys-picker', lambda: 'enter show the row' in s.screen()):
+            raise Infra('keys picker control missing')
+        s.take('filter-mouse-gesture', b'Ctrl+Shift+left-click')
+        require(s.await_condition('await-mouse-help', lambda: 'Open the context menu' in s.screen()),
+                'mouse context gesture missing from key help')
+        s.take('accept-mouse-help', b'\r')
+        require('Open the context menu' in s.screen(), 'accept did not show the gesture')
     elif name=='ctrl-shift-duplicate-menu':
         s.selected()
         x,y=s.x+1,s.y+1
@@ -365,18 +594,7 @@ def contract(name,s):
         require(still_open and all(k in '\n'.join(s.vt.rows()) for k in ('Cut','Copy','Paste')),
                 'identical repeated press toggled or invoked the menu')
     else:
-        if name=='keyboard-definition-control':s.take('definition-key',b'gd',.8)
-        else:s.click({'ctrl-click-definition':16,'ctrl-shift-click-menu':20,'right-click-menu':2}[name],line=1,col=2)
-        text='\n'.join(s.vt.rows())
-        requests=[r for r in s.lsp_requests() if r.get('method')=='textDocument/definition']
-        if name in ('ctrl-shift-click-menu','right-click-menu'):
-            require(all(x in text for x in ('Cut','Copy','Paste')),'document context menu missing')
-            require(not requests,'context gesture sent definition request')
-        else:
-            if not any(r.get('method')=='initialize' for r in s.lsp_requests()):raise Infra('fake LSP handshake absent')
-            require(bool(requests) and 'DEFINITION_TARGET' in text,'definition request/jump missing')
-            if name=='ctrl-click-definition':
-                require(requests[-1]['params']['position']=={'line':1,'character':2},'definition used old caret, not clicked position')
+        navigation_contract(name, s)
 
 
 def self_test():
@@ -413,15 +631,16 @@ def main():
         s=None;kind='PASS';detail='contract holds'
         try:
             colors=name.rsplit('-',1)[1] if name.startswith('selection-visible-') else '256'
-            lsp='definition' in name or 'click-menu' in name
-            s=Session(a.binary,a.runtime,a.output/name,colors,lsp,SGR_TERMS.get(name))
+            s=Session(a.binary,a.runtime,a.output/name,colors,SGR_TERMS.get(name),name)
             contract(name,s)
         except AssertionError as error:kind,detail='FAIL',str(error)
         except (Infra,OSError,ValueError,IndexError) as error:kind,detail='ERROR',str(error)
         finally:
             if s is not None:
                 try:s.close()
-                except (Infra,OSError,ValueError,IndexError) as error:kind,detail='ERROR',str(error)
+                except (Infra,OSError,ValueError,IndexError) as error:
+                    detail = f'{detail}; cleanup: {error}' if kind != 'PASS' else str(error)
+                    kind = 'ERROR'
         print(f'{kind} {name} {detail}',flush=True)
         outcomes.append({'name':name,'verdict':kind,'detail':detail})
     (a.output/'outcomes.json').write_text(json.dumps(outcomes,indent=2))
