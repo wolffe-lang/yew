@@ -91,6 +91,14 @@ def active(name):
                     v = wait(b, lambda v: 'read-only:' in v[-1], 'read-only without reprompt')
                     assert '[e]dit' not in v[-1] and not shows(v,'Yalpha!')
                     assert blocked(owner) and stream.read_bytes() == before
+                else:
+                    # Escape clears the recovery notice and leaves Insert on, so a second
+                    # Escape is needed before the quit's ':' can open the command line
+                    # instead of being typed (and refused) as text.
+                    b.send(b'\x1b')
+                    b.send(b'\x1b')
+                    v = wait(b, lambda v: v[-1].startswith(' L '), 'mode L after the refusal')
+                    assert not shows(v, 'Xalpha!') and stream.read_bytes() == before
         finally:
             if name == 'suspended':
                 (root/'resume').touch()
