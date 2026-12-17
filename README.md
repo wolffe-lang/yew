@@ -162,6 +162,15 @@ chosen ref. The `legs` log and summary name the actual profile and selected
 macOS work. Rehearsal results are not evidence that absent macOS jobs ran.
 Trunk pushes retain their conservative same-tree evidence checks.
 
+The `ci` workflow runs at most ten jobs at once per run. Regular pull
+requests keep their usual coverage, including the advisory macOS perf jobs
+when labeled `full-matrix`. For a deliberate regression, open a draft
+`Plant for #N (do not merge)` against the PR branch in this repository.
+Name the test job in the plant branch, for example `change-plant-unit` or
+`change-plant-checked-cases--1` for just the first checked-cases shard.
+A missing or unknown target fails planning instead of running the full
+workflow. Pull requests against the default branch do not use plant selection.
+
 CI reports the largest explicit wolf build's peak RSS, its native-tier
 maximum, the runner's total memory and the remaining nominal margin in each
 compiler job's log and summary. These are compiler-memory observations,
@@ -211,6 +220,35 @@ the row above and wraps at the top to the true last row, beyond the visible
 page if necessary. Up before entering the table still walks history.
 Down at the bottom still returns focus to the command line, keeping the
 last candidate.
+
+Tab completes short and `ed.` command names and the `macro` and `prof`
+action names. Convenience aliases such as `source` and `cursor-above` are
+offered once you type their start, so menus for other names are unchanged.
+`buf.open` completes file paths and names of open file buffers. An open
+buffer in another directory inserts its path, not just its name.
+`group.from_dir` and `gnew` complete
+directories; `gadd` completes existing group labels. Named marks, macro
+registers and replayable library macros also have their own completion
+domains. Git commands that take a path complete workspace-relative paths,
+not paths outside the workspace.
+`:set NAME VALUE` completes that setting's boolean or enum values rather
+than values belonging to other settings. Theme names come from the selected
+runtime and your themes directory. `shadow.providers` completes `index`,
+`lsp` and `ai` inside one quoted value, preserving their order and omitting
+names already present. Syntax names, split directions, selection-kind words
+and line-number styles also complete from the prompt.
+
+The named `shell.run`, `shell.run_bg`, `shell.read`, `shell.filter` and
+`shell.term_run` commands complete inside their single command-string
+argument too. The prompt decodes its own quoting first, then completes the
+shell word with shell quoting. Accepted insertions remain one quoted prompt
+argument, with the caret inside it for the next shell word; existing suffix
+text is retained. This does not execute the command during completion or
+change the commands' execution rules.
+
+`:!yew FILE` completes file paths and opens the file in this editor.
+Absolute paths and `../` paths may leave the workspace: those files remain
+editable and save normally, but do not become entries in the FUSS tree.
 
 ## Syntax themes
 
