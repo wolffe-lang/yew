@@ -48,9 +48,11 @@ The format follows Keep a Changelog; the port has no release yet.
   thread that reads the keyboard, as before: nothing changes unless the
   option is set.
 - With `background`, the workspace's helper process syncs the journal, one
-  request at a time, when a step closes, when the oldest unsynced edit is
-  50 ms old, or as soon as 16 edits or 64 KiB of their text wait unsynced,
-  half the limit below. Every edit is still written to the journal before
+  request at a time, when a step closes, at the next moment the editor is
+  awake anyway once the oldest unsynced edit is 25 ms old (50 ms at the
+  latest), or as soon as 16 edits or 64 KiB of their text wait unsynced,
+  half the limit below. The editor reads the helper's answers when it next
+  wakes, at most about 50 ms after each request. Every edit is still written to the journal before
   it is shown, so a crash of the editor alone loses nothing. A power loss
   can lose at most the last 32 edits and 128 KiB of their text across all
   files. At that limit the next edit is refused with "crash journal

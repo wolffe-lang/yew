@@ -554,9 +554,15 @@ mode differ, in `tools/goldens-exit-divergences.txt`.
   one detached helper that already writes the workspace state, is asked to
   sync the journal: one request at a time (`YWS1 J` with the journal's
   generation, length, device, inode and path; answered `YWS1 S`), sent at
-  a boundary, when the oldest unsynced record is 50 ms old, or as soon as
-  the unsynced records reach half the cap below (16 records or 64 KiB,
-  over every file), so that a healthy disk answers before the cap. The
+  a boundary, at any loop turn once the oldest unsynced record is 25 ms
+  old (the loop's timer wakes it at 50 ms), or as soon as the unsynced
+  records reach half the cap below (16 records or 64 KiB, over every
+  file), so that a healthy disk answers before the cap. Answers are read
+  lazily: the answer pipe wakes the loop only while a workspace write is
+  in flight, while the unsynced records are at half the cap, or once the
+  request in flight is 50 ms old (the loop's deadline until then);
+  otherwise the next turn reads it, whatever causes it. Quit reads an
+  answer already in the pipe before the journals close. The
   helper opens the journal read-only, checks its device, inode and length,
   syncs and closes it; it never reads a record and holds no descriptor
   between requests. At most 32 records and 128 KiB of their payload, over
