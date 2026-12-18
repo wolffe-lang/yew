@@ -61,6 +61,12 @@ The format follows Keep a Changelog; the port has no release yet.
   the helper fails the journal as a failed sync in the editor does.
   Without a helper, the editor logs one warning and syncs as with
   `inline`.
+- With `background`, typing costs the helper's requests and answers: in
+  a release build about 5 to 9% more editor CPU per key, with keys drawn
+  as fast as with `inline`; in a development build (`wolf build`) keys
+  take about 6% longer at typing pace and 13% longer typing flat out,
+  because that build copies the editor's main structure whole on every
+  read along the background path (wolffe-lang/wolf-lang#1021).
 - The option is yew's own; the C editor has no such option. Its row
   follows the C editor's rows in the option table and in `:set`
   completion.

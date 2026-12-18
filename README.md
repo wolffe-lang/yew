@@ -253,6 +253,13 @@ a helper, for example with `--clean`, yew logs this once and syncs as by
 default. To keep the setting, add `set({ "journal.sync": "background" })`
 to your `init.fl`. The option is yew's own; C yew does not have it.
 
+Syncing in the background costs some work while you type. In a release
+build, which is what yew ships, keys appear as fast as by default and
+the editor uses about 5 to 9% more CPU per key for the helper's requests
+and answers. In a development build (`wolf build`), keys take about 6%
+longer to appear at typing pace and about 13% longer when typing as fast
+as the screen keeps up, with 8 to 15% more CPU per key.
+
 ## Runtime and completion
 
 `YEW_RUNTIME_DIR` explicitly selects a runtime directory. Otherwise the
