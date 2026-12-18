@@ -47,10 +47,10 @@ def wait_answer(s,sync,label,key,f):
 
 def settle(s,since,quiet=.1):
  """Wait, at most ANSWER_BOUND seconds, until the editor has drawn past `since` (a length of its
- output) and then gone quiet for `quiet` seconds; a synced write can hold it for seconds."""
+ output) and then gone quiet for `quiet` seconds, or has exited; a synced write can hold it for
+ seconds."""
  end=time.monotonic()+ANSWER_BOUND
- while len(s.raw)<=since and time.monotonic()<end:
-  assert s.alive(),'editor exited before drawing'
+ while len(s.raw)<=since and time.monotonic()<end and s.alive():
   s.pump(.05)
  while len(s.raw)>since and time.monotonic()<end:
   last=len(s.raw);s.pump(quiet)
@@ -63,6 +63,25 @@ def leave_prompt(s,vt,sync,label,esc):
   assert s.alive(),'editor exited while cancelling the prompt'
   since=len(s.raw);s.send(esc);settle(s,since);sync(label+'-escape-'+str(n+1))
  assert vt.rows()[23].startswith(' L '),'C/port modal cancellation did not return to L'
+
+def wait_screen(s,vt,sync,label,cond):
+ """Pump, at most ANSWER_BOUND seconds, until cond(vt.rows()) holds, syncing on each drawing."""
+ end=time.monotonic()+ANSWER_BOUND;n=-1
+ while True:
+  if len(s.raw)!=n:
+   n=len(s.raw);sync(label)
+   if cond(vt.rows()):return True
+  if time.monotonic()>=end or not s.alive():return False
+  s.pump(.05)
+
+def run_command(s,vt,sync,label,text,prompt,esc):
+ """Open the command line, then send `text` and its Enter in one write, as the session's own
+ `ex` does, and wait for the editor to draw again or exit. The editor handles every key a read
+ brings before it draws, and draws only after the command, its synced writes included, is done
+ (draw_order.py), so what the row reads next is the command's result."""
+ s.send(esc);mark=len(s.raw);s.send(b':')
+ if not wait_screen(s,vt,sync,label+'-prompt',lambda rows:prompt.search(s.raw,mark) is not None):return False
+ since=len(s.raw);s.send(text.encode()+b'\r');settle(s,since);sync(label);return True
 
 def wait_fixture(s,vt,sync,timeout=10,needle='foo.bar  baz'):
  end=time.monotonic()+timeout
@@ -109,7 +128,7 @@ def row(r,item,kind,root):
     assert wait_answer(s,sync,label+'-read-path',b'\x1b[1;5Q',pathfile),'read-only path API failed';data['path']=pathfile.read_text()
    result['observations'][label]=data;return bytes.fromhex(data['hex'])
   def command(label,text):
-   assert s.ex(text),'command input not delivered';take(label);return s.alive()
+   assert run_command(s,vt,sync,label,text,r.editing['CMDLINE'],r.ESC),'command input not delivered';return s.alive()
   def document_mode(label):leave_prompt(s,vt,sync,label,r.ESC)
   try:
    s=r.editing['Session'](str(item['binary']),str(root),env,raw);wait_fixture(s,vt,sync)
