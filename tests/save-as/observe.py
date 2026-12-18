@@ -11,11 +11,12 @@ def require_recording(rows):assert 'recording @a' in rows[23] and 'REC' in rows[
 def require_macro_buffer(rows):assert '*macro a*' in rows[0] and any('# yew-macro: 1' in line for line in rows),'not a macro source buffer'
 
 def direct_quit(s,sync):
- """Use the injected explicit quit_force binding, never :w/:q or a rename."""
+ """Use the injected explicit quit_force binding, never :w/:q or a rename. The editor may sync
+ files as it quits, so its exit is waited for up to ANSWER_BOUND seconds."""
  error=None
  try:
   if s.alive():s.send(b'\x1b');s.send(QUIT)
-  end=time.monotonic()+3
+  end=time.monotonic()+ANSWER_BOUND
   while s.alive() and time.monotonic()<end:s.pump(.05)
   s.pump(.1);sync('quit-drained')
  except BaseException:error=traceback.format_exc()
