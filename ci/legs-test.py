@@ -26,7 +26,11 @@
       `macos-unit` (#110: the macOS unit lanes in eight shards, 180 minutes each) needs it and
       runs on macOS exactly where the port's macOS leg runs, the port job
       running neither lane; both unit jobs build C's fake clipboard tool first
-      and prove no clipboard row SKIPped for it last (yew#42); and
+      and prove no clipboard row SKIPped for it last (yew#42);
+      `macos-port-fuzz` (the port's two macOS fuzz steps, the shell context
+      lexer and help parser in one family and search in the other, each with
+      its original command) needs it and runs on macOS exactly where the
+      port's macOS leg runs, the port job running neither step; and
       the port leaves those steps on Linux and macos-fuzz carries the seven
       oracle campaigns on macOS with their original commands; macos-perf
       carries the six oracle measurements, with no new host exclusion;
@@ -171,7 +175,7 @@ say(night == BEFORE, "L3 the Sunday sweep runs exactly the original full legs: %
 # --- L4 the wiring -----------------------------------------------------------------
 wf = open(WORKFLOW, encoding="utf-8").read()
 JOBS = re.findall(r"^  ([A-Za-z0-9_-]+):\s*$", wf[wf.index("\njobs:\n"):], re.M)
-say(JOBS == ["legs", "port", "unit", "macos-unit", "fuzz", "checked-cases", "oracle", "oracle-cmdcomp", "macos-cmdcomp", "macos-fuzz", "macos-perf", "nightly-red"], "L4 the jobs: %s" % " ".join(JOBS))
+say(JOBS == ["legs", "port", "unit", "macos-unit", "macos-port-fuzz", "fuzz", "checked-cases", "oracle", "oracle-cmdcomp", "macos-cmdcomp", "macos-fuzz", "macos-perf", "nightly-red"], "L4 the jobs: %s" % " ".join(JOBS))
 blocks = {}
 for j in JOBS:
     m = re.search(r"^  %s:\s*\n(.*?)(?=^  [A-Za-z0-9_-]+:\s*$|\Z)" % re.escape(j), wf, re.M | re.S)
@@ -251,6 +255,31 @@ say(all("run: tools/build-fakeclip --cc " in b and b.index("tools/build-fakeclip
         and "run: tools/check-test --fakeclip-ran\n" in b and b.index("--native --shard") < b.index("--fakeclip-ran")
         for b in (un, mu)),
     "L4 unit and macos-unit build the fake clipboard tool first and check no clipboard row SKIPped for it last")
+# The macOS port leg was cut at its 286-minute cap in the search fuzz step's
+# release build in runs 49347051941, 49524541441, 49979375589 and 50173696402;
+# its two macOS fuzz steps, each one or two release builds of a driver that
+# links the whole editor, took 116-136 and 61-69 minutes of the 255-272 the leg
+# took when green. They leave the port job for macos-port-fuzz, one family per
+# step, with their original commands, where the port's macOS leg runs.
+PORT_FUZZ = {
+    "port-shell": ("fuzz the shell context lexer and the help parser",
+                   "          tools/build-fuzz-shell\n          FUZZ_PREBUILT=1 tools/run-fuzz-shctx --iters=200000\n"
+                   "          FUZZ_PREBUILT=1 tools/run-fuzz-comphelp\n"),
+    "port-search": ("fuzz search, replace and the jump lists, four seeds",
+                    "          tools/run-fuzz-search --iters=500 --seed=1\n"
+                    "          for s in 2 3 4; do FUZZ_PREBUILT=1 tools/run-fuzz-search --iters=500 --seed=$s; done\n"),
+}
+pf = blocks.get("macos-port-fuzz", "")
+pf_steps = {m.group(1): m.group(2) for m in re.finditer(r"^      - name: (.*)\n((?:        .*\n|\n)*)", pf, re.M)}
+say("    needs: legs\n" in pf and re.search(r"^    runs-on: macos-latest$", pf, re.M) is not None
+    and "    if: ${{ contains(needs.legs.outputs.matrix_port, 'macos-latest') }}\n" in pf
+    and "        family: [port-shell, port-search]\n" in pf and "      fail-fast: false\n" in pf
+    and "    name: fuzz (macOS arm64, ${{ matrix.family }})\n" in pf and "run: tools/fetch-toolchain\n" in pf
+    and all(name in pf_steps and ("        if: ${{ !cancelled() && matrix.family == '%s' }}\n" % fam) in pf_steps[name]
+            and command in pf_steps[name] for fam, (name, command) in PORT_FUZZ.items())
+    and not any(re.search(r"^      - name: %s$" % re.escape(name), blocks["port"], re.M) for name, _ in PORT_FUZZ.values())
+    and "tools/build-fuzz-shell" not in blocks["port"] and "tools/run-fuzz-search" not in blocks["port"],
+    "L4 macos-port-fuzz needs the legs and runs the port's two macOS fuzz steps, one family each, with their original commands, on macOS where the port's macOS leg runs; the port job runs neither")
 fz = blocks["fuzz"]
 say("    needs: legs\n" in fz and re.search(r"^    runs-on: ubuntu-24.04$", fz, re.M) is not None
     and "        family: [port, port-2, against-c-1, against-c-2, against-c-3, against-c-4, against-c-5]\n" in fz
@@ -261,6 +290,7 @@ say("    needs: legs\n" in fz and re.search(r"^    runs-on: ubuntu-24.04$", fz, 
 moved = [m.group(1) for j in ("port", "oracle") for m in re.finditer(
     r"^      - name: (.*)\n        if: \$\{\{ (?:.*) && runner.os != 'Linux' \}\}$", blocks[j], re.M)]
 moved += re.findall(r"^      - name: (fuzz_.*)$", blocks["macos-fuzz"], re.M)
+moved += re.findall(r"^      - name: (fuzz .*)$", blocks.get("macos-port-fuzz", ""), re.M)
 fuzz_names = re.findall(r"^      - name: (.*)$", fz, re.M)
 say(len(moved) == 13 and all(n in fuzz_names for n in moved),
     "L4 every step the port and oracle jobs leave on Linux is a fuzz step there (%d moved)" % len(moved))
@@ -296,7 +326,7 @@ g = g.group(1).rstrip() if g else ""
 say(g.endswith("|| format('ci-{0}-{1}', github.event_name, github.run_id) }}") and "github.head_ref" in g,
     "L4 a pull request's runs share its branch's group; every other run has a group of its own run id")
 n = blocks["nightly-red"]
-say("    needs: [legs, port, unit, macos-unit, fuzz, checked-cases, oracle, oracle-cmdcomp, macos-cmdcomp, macos-fuzz, macos-perf]\n" in n and "    if: ${{ failure() && github.event_name == 'schedule' }}\n" in n
+say("    needs: [legs, port, unit, macos-unit, macos-port-fuzz, fuzz, checked-cases, oracle, oracle-cmdcomp, macos-cmdcomp, macos-fuzz, macos-perf]\n" in n and "    if: ${{ failure() && github.event_name == 'schedule' }}\n" in n
     and "      issues: write\n" in n and "        run: ci/nightly-red.sh\n" in n and "WORKFLOW: ${{ github.workflow }}" in n,
     "L4 a red nightly, and only a red nightly, runs ci/nightly-red.sh with issues: write")
 
@@ -321,9 +351,16 @@ exit 0
 SLOWEST = {
     ("legs", None): 1,
     ("port", "ubuntu-24.04"): 66, ("port", "ubuntu-24.04-arm"): 57,
-    ("port", "macos-latest"): 219.8,  # the Sunday sweep 45048816590
+    # The macOS leg took 254.7-272.5 green (49712821731, 49681950722, 49341370562, 49190674141) and
+    # was cut at its 286 in 49347051941, 49524541441, 49979375589 and 50173696402: 286.4, a lower bound.
+    ("port", "macos-latest"): 286.4,
     ("unit", None): 124.1,            # shard 8/8 in 45076451516 and 45130155672
     ("macos-unit", None): 102,
+    # The port's macOS fuzz steps as families of their own: the step's slowest and 0.6 minutes of
+    # setup (checkout, the toolchain, the memory report). Shell: 135.6 in 49979375589 (two
+    # release builds of about 65 minutes each). Search: 68.9 in 49681950722; cut at 66.2 once.
+    ("macos-port-fuzz", "port-shell"): 136.2,
+    ("macos-port-fuzz", "port-search"): 69.5,
     ("fuzz", "port"): 147.0,          # 45130155672; cut on 42996771451 at 120, its one long step 115.2
     ("fuzz", "port-2"): 66,
     ("fuzz", "against-c-1"): 62.3,    # fuzz_cmdparse 61.3 and the C build
