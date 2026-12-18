@@ -75,6 +75,18 @@ def wait_screen(s,vt,sync,label,cond):
   if time.monotonic()>=end or not s.alive():return False
   s.pump(.05)
 
+def key_until(s,vt,sync,label,key,cond):
+ """Send one key and wait, at most ANSWER_BOUND seconds, for the screen it should bring."""
+ s.send(key);return wait_screen(s,vt,sync,label,cond)
+
+def holds(check):
+ """A screen check that asserts, as a predicate."""
+ def f(rows):
+  try:check(rows)
+  except AssertionError:return False
+  return True
+ return f
+
 def run_command(s,vt,sync,label,text,prompt,esc):
  """Open the command line, then send `text` and its Enter in one write, as the session's own
  `ex` does, and wait for the editor to draw again or exit. The editor handles every key a read
@@ -134,12 +146,14 @@ def row(r,item,kind,root):
   try:
    s=r.editing['Session'](str(item['binary']),str(root),env,raw);wait_fixture(s,vt,sync)
    if kind=='save-as-second-unsaved':
-    take('open-other',b'\x1b[1;5S');assert 'other.txt' in vt.rows()[23],'other buffer not opened'
+    assert key_until(s,vt,sync,'open-other',b'\x1b[1;5S',lambda rows:'other.txt' in rows[23]),'other buffer not opened'
     take('dirty-other',b'iOTHER_UNSAVED');take('leave-other-insert',r.ESC);assert dump('other-before')==b'OTHER_UNSAVEDother buffer\n';take('return-original',b'\x1b[1;5R')
    if kind in ('save-as-modified','save-as-readonly-destination','save-as-external-change-new-path'):
     take('dirty-original',b'iUNSAVED');take('leave-insert',r.ESC)
    if kind=='save-as-macro-buffer':
-    take('record',b'\x1b[21;5~');support.require_recording(vt.rows());take('motion',b'\x1b[24;5~');take('stop',b'\x1b[20;5~');assert 'recorded @a (1 events,' in vt.rows()[23];take('macro-edit',b'\x1b[18;5~');support.require_macro_buffer(vt.rows())
+    key_until(s,vt,sync,'record',b'\x1b[21;5~',holds(support.require_recording));support.require_recording(vt.rows());take('motion',b'\x1b[24;5~')
+    assert key_until(s,vt,sync,'stop',b'\x1b[20;5~',lambda rows:'recorded @a (1 events,' in rows[23]),'macro recording did not stop'
+    key_until(s,vt,sync,'macro-edit',b'\x1b[18;5~',holds(support.require_macro_buffer));support.require_macro_buffer(vt.rows())
    before=dump('before',kind!='save-as-macro-buffer');result['before_text_hex']=before.hex()
    target=original if kind=='save-current-path' else copy
    argument=str(target.relative_to(root)) if kind in ('save-as-readonly-destination','save-as-refused-path') else str(target)
