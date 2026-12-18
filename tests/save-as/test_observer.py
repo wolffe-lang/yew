@@ -149,6 +149,29 @@ class Tests(unittest.TestCase):
             def alive(self):return True
         with patch.object(observe,'ANSWER_BOUND',0.05):
             self.assertFalse(observe.run_command(Session(),VT(),lambda label:None,'x','w',re.compile(rb'\x1b\[24;1H:'),b'\x1b'))
+    def quit_session(self,exits_at):
+        """A session on a fake clock that exits `exits_at` seconds after the quit key."""
+        clock=[0.0]
+        class Session:
+            fd=-1;status=None;raw=bytearray()
+            def send(self,data):pass
+            def pump(self,seconds):
+                clock[0]+=seconds
+                if exits_at is not None and clock[0]>=exits_at:self.status=0
+            def alive(self):return self.status is None
+        def now():clock[0]+=0.001;return clock[0]
+        def sleep(t):clock[0]+=t
+        return clock,Session(),now,sleep
+    def test_a_slow_quit_is_waited_for(self):
+        clock,s,now,sleep=self.quit_session(5)
+        with patch.object(observe.time,'monotonic',side_effect=now),patch.object(observe.time,'sleep',side_effect=sleep):
+            r=observe.direct_quit(s,lambda label:None)
+        self.assertTrue(r['clean'],r);self.assertTrue(r['exit_before_hangup'])
+    def test_a_quit_that_never_ends_is_unclean_after_the_bound(self):
+        clock,s,now,sleep=self.quit_session(None)
+        with patch.object(observe.time,'monotonic',side_effect=now),patch.object(observe.time,'sleep',side_effect=sleep):
+            r=observe.direct_quit(s,lambda label:None)
+        self.assertFalse(r['clean']);self.assertFalse(r['exit_before_hangup']);self.assertGreaterEqual(clock[0],observe.ANSWER_BOUND)
     def test_all_nine_intents(self):
         for c in MANIFEST:self.assertEqual(verdict(c['name'])['kind'],'pass',c['name'])
     def test_complete_copy_but_dead_editor_is_red(self):
