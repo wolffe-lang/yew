@@ -1,8 +1,10 @@
 //! text.journal_defer — the journal's half of yew's own `journal.sync`
 //! option (yew#261). sagitta has no such option: C syncs the journal at
 //! every transaction boundary (`yew_journal_sync`, `journal.c:792-806`),
-//! and so does this port while `JournalSet.background` is false, which is
-//! the default.
+//! and so does this port while the editor has not asked for background
+//! syncs, which is the default. The state below lives in one handle on the
+//! `Journal` and one on the `JournalSet` (`bg`), left empty while
+//! inline, so the structs the editor moves on every edit keep their size.
 //!
 //! While the editor syncs in the background, every record is still
 //! written by the editor itself before the edit is shown
@@ -25,40 +27,188 @@ pub const JOURNAL_SYNC_RECORDS: int = 32
 /// Unsynced record payload bytes allowed over every file in the background.
 pub const JOURNAL_SYNC_BYTES: int = 131072
 
+/// One journal's background state (yew#261), held in `Journal.bg` once
+/// the editor syncs it in the background.
+pub struct JournalDefer {
+    /// This open's generation in the editor, and the journal file's own
+    /// device and inode (-1 when unknown).
+    gen: int,
+    dev: int,
+    ino: int,
+    /// Records appended and not yet known to be on the disk, their
+    /// payload bytes, and when the oldest of them was appended.
+    pend_records: int,
+    pend_bytes: int,
+    pend_since: int,
+    /// What the helper request in flight covers (`sent_len` 0: none), and
+    /// when the first record after it was appended.
+    sent_len: int,
+    sent_records: int,
+    sent_bytes: int,
+    next_since: int,
+    /// A boundary closed over records no request covers yet.
+    due: bool,
+}
+
+/// The editor's background state over every journal (yew#261), held in
+/// `JournalSet.bg` once the editor has asked for background syncs.
+pub struct JournalSetDefer {
+    /// Background syncs are on, with a helper to carry them.
+    background: bool,
+    /// Records and payload bytes no sync has covered yet, over every journal.
+    pend_records: int,
+    pend_bytes: int,
+    /// The helper's answer pipe while a request it has read is unanswered,
+    /// else -1.
+    wait_fd: int,
+    /// The last generation given to a journal.
+    gen: int,
+}
+
+/// Whether boundary syncs go to the helper: C's inline syncs otherwise.
+pub fn journals_background(reg: JournalSet) -> bool {
+    reg.bg.len != 0 && reg.bg[0].background
+}
+
+/// Turn background syncs on or off; the state is made the first time.
+pub fn journals_set_background(mut reg: JournalSet, on: bool) {
+    if reg.bg.len == 0 {
+        if !on { return }
+        (mut reg.bg).push(JournalSetDefer {
+            background: false,
+            pend_records: 0,
+            pend_bytes: 0,
+            wait_fd: -1,
+            gen: 0,
+        })
+    }
+    reg.bg[0].background = on
+}
+
+/// Records and bytes no sync has covered, over every journal.
+pub fn journals_pending(reg: JournalSet) -> (int, int) {
+    if reg.bg.len == 0 { return (0, 0) }
+    (reg.bg[0].pend_records, reg.bg[0].pend_bytes)
+}
+
+/// Set the totals the editor recounted over its open journals.
+pub fn journals_set_pending(mut reg: JournalSet, records: int, bytes: int) {
+    if reg.bg.len == 0 { return }
+    reg.bg[0].pend_records = records
+    reg.bg[0].pend_bytes = bytes
+}
+
+/// The pipe to wait on before an inline sync, or -1 for none.
+pub fn journals_set_wait_fd(mut reg: JournalSet, fd: int) {
+    if reg.bg.len == 0 { return }
+    reg.bg[0].wait_fd = fd
+}
+
+/// Records of `j` no sync has covered yet.
+pub fn journal_pend_records(j: Journal) -> int {
+    if j.bg.len == 0 then 0 else j.bg[0].pend_records
+}
+
+/// Their payload bytes.
+pub fn journal_pend_bytes(j: Journal) -> int {
+    if j.bg.len == 0 then 0 else j.bg[0].pend_bytes
+}
+
+/// When the oldest of them was appended.
+pub fn journal_pend_since(j: Journal) -> int {
+    if j.bg.len == 0 then 0 else j.bg[0].pend_since
+}
+
+/// Whether a boundary closed over records no request covers yet.
+pub fn journal_due(j: Journal) -> bool {
+    j.bg.len != 0 && j.bg[0].due
+}
+
+/// This open's generation (0 before any background sync).
+pub fn journal_gen(j: Journal) -> int {
+    if j.bg.len == 0 then 0 else j.bg[0].gen
+}
+
+/// The journal file's device and inode, -1 when unknown.
+pub fn journal_dev(j: Journal) -> int {
+    if j.bg.len == 0 then -1 else j.bg[0].dev
+}
+
+/// The journal file's inode, -1 when unknown.
+pub fn journal_ino(j: Journal) -> int {
+    if j.bg.len == 0 then -1 else j.bg[0].ino
+}
+
+/// The length the request in flight covers, 0 for none.
+pub fn journal_sent_len(j: Journal) -> int {
+    if j.bg.len == 0 then 0 else j.bg[0].sent_len
+}
+
+// The journal's background state, made the first time it is needed: its
+// generation and the file's device and inode.
+fn journal_defer_ready(mut reg: JournalSet, mut j: Journal) {
+    if j.bg.len != 0 || reg.bg.len == 0 { return }
+    let st = fd_stat(j.fd)
+    reg.bg[0].gen += 1
+    (mut j.bg).push(JournalDefer {
+        gen: reg.bg[0].gen,
+        dev: if st.ok then st.dev else -1,
+        ino: if st.ok then st.ino else -1,
+        pend_records: 0,
+        pend_bytes: 0,
+        pend_since: 0,
+        sent_len: 0,
+        sent_records: 0,
+        sent_bytes: 0,
+        next_since: 0,
+        due: false,
+    })
+}
+
 // Whether the helper can be asked for `j`: a request names its device,
 // inode, length and path (at most PATH_MAX bytes).
 fn journal_deferrable(j: Journal) -> bool {
-    j.ino >= 0 && j.expected_size >= 0 && j.path.len > 0 && j.path.len <= 4096
+    j.bg.len != 0 &&
+        j.bg[0].ino >= 0 &&
+        j.expected_size >= 0 &&
+        j.path.len > 0 &&
+        j.path.len <= 4096
 }
 
 // Nothing of this journal waits for the helper any more.
 fn journal_settled(mut j: Journal) {
-    j.pend_records = 0
-    j.pend_bytes = 0
-    j.pend_since = 0
-    j.sent_len = 0
-    j.sent_records = 0
-    j.sent_bytes = 0
-    j.next_since = 0
-    j.due = false
+    if j.bg.len == 0 { return }
+    j.bg[0].pend_records = 0
+    j.bg[0].pend_bytes = 0
+    j.bg[0].pend_since = 0
+    j.bg[0].sent_len = 0
+    j.bg[0].sent_records = 0
+    j.bg[0].sent_bytes = 0
+    j.bg[0].next_since = 0
+    j.bg[0].due = false
 }
 
 fn reg_settle(mut reg: JournalSet, records: int, bytes: int) {
-    reg.pend_records = if reg.pend_records > records then reg.pend_records - records else 0
-    reg.pend_bytes = if reg.pend_bytes > bytes then reg.pend_bytes - bytes else 0
+    if reg.bg.len == 0 { return }
+    reg.bg[0].pend_records = if reg.bg[0].pend_records > records {
+        reg.bg[0].pend_records - records
+    } else {
+        0
+    }
+    reg.bg[0].pend_bytes = if reg.bg[0].pend_bytes > bytes then reg.bg[0].pend_bytes - bytes else 0
 }
 
 /// Sync `j` on this thread now (`journal_sync`); its records stop counting.
 pub fn journal_sync_now(mut reg: JournalSet, mut j: Journal) -> bool {
-    reg_settle(mut reg, j.pend_records, j.pend_bytes)
+    reg_settle(mut reg, journal_pend_records(j), journal_pend_bytes(j))
     journal_sync(mut j)
 }
 
 // Wait until the helper has answered the request it has read, so that two
 // syncs never run at once; the answer stays in the pipe for the editor.
 fn journal_wait_helper(reg: JournalSet) {
-    if reg.wait_fd < 0 { return }
-    let _ = os_signal_wait_fds([reg.wait_fd], signal.urgent(), -1) else (-1, 0)
+    if reg.bg.len == 0 || reg.bg[0].wait_fd < 0 { return }
+    let _ = os_signal_wait_fds([reg.bg[0].wait_fd], signal.urgent(), -1) else (-1, 0)
 }
 
 /// Append one record through the context (`journal_record`); in the
@@ -66,19 +216,22 @@ fn journal_wait_helper(reg: JournalSet) {
 /// past either bound syncs its journal here.
 pub fn journal_append(mut ec: EditCtx, op: int, off: int, b: List[byte], lo: int, hi: int) -> bool {
     if !journal_record(mut ec.jrnl, op, off, b, lo, hi) { return false }
-    if !ec.journals.background || !journal_deferrable(ec.jrnl) { return true }
+    if !journals_background(ec.journals) { return true }
+    journal_defer_ready(mut ec.journals, mut ec.jrnl)
+    if !journal_deferrable(ec.jrnl) { return true }
     let n = hi - lo
-    if ec.jrnl.pend_records == 0 {
-        ec.jrnl.pend_since = ec.now_ms
-    } else if ec.jrnl.sent_records != 0 && ec.jrnl.pend_records == ec.jrnl.sent_records {
-        ec.jrnl.next_since = ec.now_ms
+    if ec.jrnl.bg[0].pend_records == 0 {
+        ec.jrnl.bg[0].pend_since = ec.now_ms
+    } else if ec.jrnl.bg[0].sent_records != 0 &&
+        ec.jrnl.bg[0].pend_records == ec.jrnl.bg[0].sent_records {
+        ec.jrnl.bg[0].next_since = ec.now_ms
     }
-    ec.jrnl.pend_records += 1
-    ec.jrnl.pend_bytes += n
-    ec.journals.pend_records += 1
-    ec.journals.pend_bytes += n
-    if ec.journals.pend_records <= JOURNAL_SYNC_RECORDS &&
-        ec.journals.pend_bytes <= JOURNAL_SYNC_BYTES {
+    ec.jrnl.bg[0].pend_records += 1
+    ec.jrnl.bg[0].pend_bytes += n
+    ec.journals.bg[0].pend_records += 1
+    ec.journals.bg[0].pend_bytes += n
+    if ec.journals.bg[0].pend_records <= JOURNAL_SYNC_RECORDS &&
+        ec.journals.bg[0].pend_bytes <= JOURNAL_SYNC_BYTES {
         return true
     }
     // The edit is in the journal either way; a failed sync fails the
@@ -93,49 +246,63 @@ pub fn journal_append(mut ec: EditCtx, op: int, off: int, b: List[byte], lo: int
 /// editor syncs in the background; then the records it closes are due
 /// for the helper.
 pub fn journal_barrier(mut ec: EditCtx) -> bool {
-    if !ec.journals.background || !journal_deferrable(ec.jrnl) {
+    if !journals_background(ec.journals) {
+        return journal_sync(mut ec.jrnl)
+    }
+    journal_defer_ready(mut ec.journals, mut ec.jrnl)
+    if !journal_deferrable(ec.jrnl) {
         return journal_sync(mut ec.jrnl)
     }
     if !journal_ok(ec.jrnl) { return false }
-    if ec.jrnl.pend_records > ec.jrnl.sent_records { ec.jrnl.due = true }
+    if ec.jrnl.bg[0].pend_records > ec.jrnl.bg[0].sent_records { ec.jrnl.bg[0].due = true }
     true
 }
 
 /// What a helper request for `j` covers: its length now; every record so
 /// far is in it.
 pub fn journal_request(mut j: Journal) -> int {
-    j.sent_len = j.expected_size
-    j.sent_records = j.pend_records
-    j.sent_bytes = j.pend_bytes
-    j.next_since = 0
-    j.due = false
-    j.sent_len
+    if j.bg.len == 0 { return 0 }
+    j.bg[0].sent_len = j.expected_size
+    j.bg[0].sent_records = j.bg[0].pend_records
+    j.bg[0].sent_bytes = j.bg[0].pend_bytes
+    j.bg[0].next_since = 0
+    j.bg[0].due = false
+    j.bg[0].sent_len
 }
 
 /// The request in flight for `j` will not be answered: its records wait
 /// for the next sync.
 pub fn journal_unsent(mut j: Journal) {
-    j.sent_len = 0
-    j.sent_records = 0
-    j.sent_bytes = 0
-    j.next_since = 0
-    if j.pend_records > 0 { j.due = true }
+    if j.bg.len == 0 { return }
+    j.bg[0].sent_len = 0
+    j.bg[0].sent_records = 0
+    j.bg[0].sent_bytes = 0
+    j.bg[0].next_since = 0
+    if j.bg[0].pend_records > 0 { j.bg[0].due = true }
 }
 
 /// The helper synced `j` up to `len`. An answer for a length a sync on
 /// this thread already covered settles nothing.
 pub fn journal_helper_synced(mut reg: JournalSet, mut j: Journal, len: int) {
-    if !j.open || j.sent_len == 0 || j.sent_len != len { return }
-    let records = if j.sent_records < j.pend_records then j.sent_records else j.pend_records
-    let bytes = if j.sent_bytes < j.pend_bytes then j.sent_bytes else j.pend_bytes
-    j.pend_records -= records
-    j.pend_bytes -= bytes
+    if !j.open || j.bg.len == 0 || j.bg[0].sent_len == 0 || j.bg[0].sent_len != len { return }
+    let records = if j.bg[0].sent_records < j.bg[0].pend_records {
+        j.bg[0].sent_records
+    } else {
+        j.bg[0].pend_records
+    }
+    let bytes = if j.bg[0].sent_bytes < j.bg[0].pend_bytes {
+        j.bg[0].sent_bytes
+    } else {
+        j.bg[0].pend_bytes
+    }
+    j.bg[0].pend_records -= records
+    j.bg[0].pend_bytes -= bytes
     reg_settle(mut reg, records, bytes)
-    j.pend_since = if j.pend_records > 0 then j.next_since else 0
-    j.sent_len = 0
-    j.sent_records = 0
-    j.sent_bytes = 0
-    j.next_since = 0
+    j.bg[0].pend_since = if j.bg[0].pend_records > 0 then j.bg[0].next_since else 0
+    j.bg[0].sent_len = 0
+    j.bg[0].sent_records = 0
+    j.bg[0].sent_bytes = 0
+    j.bg[0].next_since = 0
 }
 
 /// The helper's sync of `j` failed: the journal fails as a failed
@@ -145,7 +312,7 @@ pub fn journal_helper_failed(mut reg: JournalSet, mut j: Journal) {
     j.failed = true
     j.reason = JERR_SYNC
     util.log_error("cannot sync crash journal {j.path}: {j.source}")
-    reg_settle(mut reg, j.pend_records, j.pend_bytes)
+    reg_settle(mut reg, journal_pend_records(j), journal_pend_bytes(j))
     journal_settled(mut j)
 }
 

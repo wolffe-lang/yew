@@ -121,18 +121,17 @@ fn jsync_recount(mut ed: Ed) {
     var i = 0
     while i < ed.bufs.len {
         if ed.bufs[i].ec.has_jrnl && text.journal_ok(ed.bufs[i].ec.jrnl) {
-            records += ed.bufs[i].ec.jrnl.pend_records
-            bytes += ed.bufs[i].ec.jrnl.pend_bytes
+            records += text.journal_pend_records(ed.bufs[i].ec.jrnl)
+            bytes += text.journal_pend_bytes(ed.bufs[i].ec.jrnl)
         }
         i += 1
     }
-    ed.journals.pend_records = records
-    ed.journals.pend_bytes = bytes
+    text.journals_set_pending(mut ed.journals, records, bytes)
 }
 
 fn jsync_below_cap(ed: Ed) -> bool {
-    ed.journals.pend_records < text.JOURNAL_SYNC_RECORDS &&
-        ed.journals.pend_bytes < text.JOURNAL_SYNC_BYTES
+    let (records, bytes) = text.journals_pending(ed.journals)
+    records < text.JOURNAL_SYNC_RECORDS && bytes < text.JOURNAL_SYNC_BYTES
 }
 
 // Every journal's unsynced records on the disk, on this thread. A failed
@@ -142,7 +141,7 @@ fn jsync_flush(mut ed: Ed) {
     while i < ed.bufs.len {
         if ed.bufs[i].ec.has_jrnl &&
             text.journal_ok(ed.bufs[i].ec.jrnl) &&
-            ed.bufs[i].ec.jrnl.pend_records > 0 {
+            text.journal_pend_records(ed.bufs[i].ec.jrnl) > 0 {
             if !text.journal_sync_now(mut ed.journals, mut ed.bufs[i].ec.jrnl) {
                 journal_notice(mut ed, i)
             }
@@ -158,14 +157,14 @@ fn jsync_mode(mut ed: Ed) {
     if !ed.jsync.option && !ed.jsync.held { return }
     let want = ed.jsync.option && jsync_helper_ready(ed)
     if !want {
-        ed.journals.background = false
+        text.journals_set_background(mut ed.journals, false)
         jsync_flush(mut ed)
         ed.jsync.held = ed.jsync.option
     }
-    if want && !ed.journals.background {
+    if want && !text.journals_background(ed.journals) {
         util.log_info("crash journal syncs go to the workspace helper")
     }
-    ed.journals.background = want
+    text.journals_set_background(mut ed.journals, want)
     if want { ed.jsync.held = true }
 }
 
@@ -173,7 +172,7 @@ fn jsync_mode(mut ed: Ed) {
 // configuration loads, before the helper is started.
 fn jsync_warn(mut ed: Ed) {
     if ed.jsync.option &&
-        !ed.journals.background &&
+        !text.journals_background(ed.journals) &&
         !ed.jsync.warned &&
         !jsync_helper_starting(ed) {
         ed.jsync.warned = true
@@ -204,7 +203,7 @@ fn jsync_publish(mut ed: Ed) {
         (ed.jsync.inflight || ed.state.queue.active != 0) &&
         ed.state.worker.header.len == 0 &&
         ed.state.worker.payload.len == 0
-    ed.journals.wait_fd = if waiting then ed.state.worker.from_child else -1
+    text.journals_set_wait_fd(mut ed.journals, if waiting then ed.state.worker.from_child else -1)
 }
 
 // Whether `records` unsynced records and `bytes` of their payload, over
@@ -217,30 +216,37 @@ fn jsync_half(records: int, bytes: int) -> bool {
 // journal whose records are due, or old enough, or any at half the limit
 // or with `force`.
 fn jsync_send(mut ed: Ed, force: bool) -> bool {
-    if ed.jsync.inflight || !ed.journals.background || jsync_channel_busy(ed) { return false }
+    if ed.jsync.inflight || !text.journals_background(ed.journals) || jsync_channel_busy(ed) {
+        return false
+    }
     let now = ed.now_ms
-    let any = force || jsync_half(ed.journals.pend_records, ed.journals.pend_bytes)
+    let (records, bytes) = text.journals_pending(ed.journals)
+    let any = force || jsync_half(records, bytes)
     var pick = -1
     var i = 0
     while i < ed.bufs.len && pick < 0 {
         if ed.bufs[i].ec.has_jrnl &&
             text.journal_ok(ed.bufs[i].ec.jrnl) &&
-            ed.bufs[i].ec.jrnl.pend_records > 0 &&
-            (any || ed.bufs[i].ec.jrnl.due || now - ed.bufs[i].ec.jrnl.pend_since >= JSYNC_AGE_MS) {
+            text.journal_pend_records(ed.bufs[i].ec.jrnl) > 0 &&
+            (
+                any ||
+                    text.journal_due(ed.bufs[i].ec.jrnl) ||
+                    now - text.journal_pend_since(ed.bufs[i].ec.jrnl) >= JSYNC_AGE_MS
+            ) {
             pick = i
         }
         i += 1
     }
     if pick < 0 { return false }
     let len = text.journal_request(mut ed.bufs[pick].ec.jrnl)
-    let gen = ed.bufs[pick].ec.jrnl.gen
+    let gen = text.journal_gen(ed.bufs[pick].ec.jrnl)
     if ed.jsync.seam {
         (mut ed.jsync.seam_gens).push(gen)
         (mut ed.jsync.seam_lens).push(len)
     } else {
         let path = ed.bufs[pick].ec.jrnl.path
-        let dev = ed.bufs[pick].ec.jrnl.dev
-        let ino = ed.bufs[pick].ec.jrnl.ino
+        let dev = text.journal_dev(ed.bufs[pick].ec.jrnl)
+        let ino = text.journal_ino(ed.bufs[pick].ec.jrnl)
         state_worker_send_journal(mut ed.state.worker, gen, len, dev, ino, path)
         state_worker_write(mut ed.state.worker)
     }
@@ -257,7 +263,10 @@ fn jsync_send(mut ed: Ed, force: bool) -> bool {
 fn jsync_buf_of(ed: Ed, gen: int, len: int) -> int {
     let b = ed_buf_index(ed, ed.jsync.buf_id)
     if b < 0 || !ed.bufs[b].ec.has_jrnl || !ed.bufs[b].ec.jrnl.open { return -1 }
-    if ed.bufs[b].ec.jrnl.gen != gen || ed.bufs[b].ec.jrnl.sent_len != len { return -1 }
+    if text.journal_gen(ed.bufs[b].ec.jrnl) != gen ||
+        text.journal_sent_len(ed.bufs[b].ec.jrnl) != len {
+        return -1
+    }
     b
 }
 
@@ -265,7 +274,7 @@ fn jsync_buf_of(ed: Ed, gen: int, len: int) -> int {
 fn jsync_unstall(mut ed: Ed) {
     if !ed.jsync.stalled { return }
     jsync_recount(mut ed)
-    if !ed.journals.background || jsync_below_cap(ed) {
+    if !text.journals_background(ed.journals) || jsync_below_cap(ed) {
         ed.jsync.stalled = false
         if ed.msg.active && ed.msg.text == JSYNC_NOTICE { ed_msg_clear(mut ed) }
     }
@@ -310,7 +319,7 @@ fn jsync_lost(mut ed: Ed) {
 pub fn jsync_pump(mut ed: Ed) {
     jsync_mode(mut ed)
     jsync_warn(mut ed)
-    if ed.journals.background {
+    if text.journals_background(ed.journals) {
         jsync_recount(mut ed)
         let _ = jsync_send(mut ed, false)
         jsync_unstall(mut ed)
@@ -321,20 +330,22 @@ pub fn jsync_pump(mut ed: Ed) {
 /// Milliseconds until the request rule needs a turn, or -1: never while a
 /// request or a workspace write is in flight (their answers wake the loop).
 pub fn jsync_deadline(ed: Ed, now: int) -> int {
-    if !ed.journals.background || ed.jsync.inflight || jsync_channel_busy(ed) { return -1 }
+    if !text.journals_background(ed.journals) || ed.jsync.inflight || jsync_channel_busy(ed) {
+        return -1
+    }
     var d = -1
     var records = 0, bytes = 0
     var i = 0
     while i < ed.bufs.len {
         if ed.bufs[i].ec.has_jrnl &&
             text.journal_ok(ed.bufs[i].ec.jrnl) &&
-            ed.bufs[i].ec.jrnl.pend_records > 0 {
-            records += ed.bufs[i].ec.jrnl.pend_records
-            bytes += ed.bufs[i].ec.jrnl.pend_bytes
-            let at = if ed.bufs[i].ec.jrnl.due {
+            text.journal_pend_records(ed.bufs[i].ec.jrnl) > 0 {
+            records += text.journal_pend_records(ed.bufs[i].ec.jrnl)
+            bytes += text.journal_pend_bytes(ed.bufs[i].ec.jrnl)
+            let at = if text.journal_due(ed.bufs[i].ec.jrnl) {
                 now
             } else {
-                ed.bufs[i].ec.jrnl.pend_since + JSYNC_AGE_MS
+                text.journal_pend_since(ed.bufs[i].ec.jrnl) + JSYNC_AGE_MS
             }
             let left = if at <= now then 0 else at - now
             if d < 0 || left < d { d = left }
@@ -359,7 +370,9 @@ fn jsync_catch_up(mut ed: Ed) {
     loop {
         state_worker_write(mut ed.state.worker)
         state_take_reply(mut ed)
-        if ed.state.worker.lost || !ed.journals.background || jsync_below_cap(ed) { return }
+        if ed.state.worker.lost || !text.journals_background(ed.journals) || jsync_below_cap(ed) {
+            return
+        }
         let _ = jsync_send(mut ed, true)
         let now = now_ms()
         if now >= deadline || ed.state.worker.from_child < 0 { return }
@@ -374,21 +387,25 @@ fn jsync_catch_up(mut ed: Ed) {
 /// Whether a document edit to buffer `b` is refused at the cap. Refusing
 /// shows the notice; the first refusal of a stall is logged.
 pub fn jsync_refuses(mut ed: Ed, b: int) -> bool {
-    if !ed.journals.background || b < 0 || !ed.bufs[b].ec.has_meta || ed.bufs[b].ec.recovery_off {
+    if !text.journals_background(ed.journals) ||
+        b < 0 ||
+        !ed.bufs[b].ec.has_meta ||
+        ed.bufs[b].ec.recovery_off {
         return false
     }
     jsync_recount(mut ed)
     if jsync_below_cap(ed) { return false }
     jsync_catch_up(mut ed)
     jsync_publish(mut ed)
-    if !ed.journals.background || jsync_below_cap(ed) {
+    if !text.journals_background(ed.journals) || jsync_below_cap(ed) {
         jsync_unstall(mut ed)
         return false
     }
     if !ed.jsync.stalled {
         ed.jsync.stalled = true
+        let (records, bytes) = text.journals_pending(ed.journals)
         util.log_warn(
-            "crash journal waiting for disk: {ed.journals.pend_records} edits ({ed.journals.pend_bytes} bytes) not yet synced; refusing edits until the helper answers",
+            "crash journal waiting for disk: {records} edits ({bytes} bytes) not yet synced; refusing edits until the helper answers",
         )
     }
     ed_msg(mut ed, MSG_ERROR, JSYNC_NOTICE)
@@ -433,7 +450,7 @@ pub fn jsync_inflight(ed: Ed) -> bool { ed.jsync.inflight }
 pub fn jsync_pending(ed: Ed) -> int {
     var n = 0
     for buf in ed.bufs {
-        if buf.ec.has_jrnl { n += buf.ec.jrnl.pend_records }
+        if buf.ec.has_jrnl { n += text.journal_pend_records(buf.ec.jrnl) }
     }
     n
 }
