@@ -5,6 +5,19 @@ The format follows Keep a Changelog; the port has no release yet.
 
 ## Unreleased
 
+### The macOS port leg's two fuzz steps run in a job of their own (2026-12-18)
+
+- CI: the port job's macOS leg was cut at its 286-minute limit four times
+  while building the search fuzzer (runs 49347051941, 49524541441,
+  49979375589 and 50173696402). Its two macOS fuzz steps, the shell context
+  lexer and help parser and the search fuzzer, each build their own release
+  driver, which links the whole editor and takes about 65 minutes a build on
+  a hosted macOS runner; together they took 180 to 200 of the leg's 255 to
+  272 green minutes. They now run in `macos-port-fuzz`, one family each with
+  their commands unchanged, wherever the macOS leg runs. The leg's limit is
+  125 minutes (its slowest without them was 92.7) and the families' are 180
+  and 95, each at least 30 % over the slowest measured time.
+
 ### Several carets move together, and Escape keeps one before it leaves (2026-12-10)
 
 - With several carets, every motion now moves every caret: the arrows, the
