@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Verdict controls only; fixtures are synthetic states, not native-run claims."""
-import copy,json,sys,tempfile,unittest
+import copy,json,re,sys,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
 sys.dont_write_bytecode=True
@@ -107,6 +107,48 @@ class Tests(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError,'did not return to L'):
                 observe.leave_prompt(s,vt,lambda label:None,'after-first',b'\x1b')
         self.assertEqual(s.escapes,3)
+    def command_session(self,enter_after,exits=False):
+        """A session whose prompt draws at once and whose command line, sent with its Enter in one
+        write as a user's typeahead is, is drawn only after `enter_after` pumps (a write held in
+        its syncs); `done` is set when it draws."""
+        class VT:
+            row=''
+            def rows(self):return ['']*23+[self.row]
+        vt=VT()
+        class Session:
+            raw=bytearray();pumps=0;pending=[];done=False;dead=False
+            def send(self,data):
+                self.pending.append((data,self.pumps+(enter_after if data.endswith(b'\r') else 1)))
+            def pump(self,seconds):
+                self.pumps+=1
+                for item in list(self.pending):
+                    data,due=item
+                    if self.pumps<due:continue
+                    self.pending.remove(item)
+                    if data==b':':self.raw+=b'\x1b[24;1H:';vt.row=':'
+                    elif data.endswith(b'\r'):
+                        if exits:self.dead=True
+                        else:self.raw+=b'drawn';self.done=True;vt.row=' L  fixture.txt'
+            def alive(self):return not self.dead
+        return vt,Session()
+    def test_a_command_is_awaited_until_the_editor_draws_after_enter(self):
+        vt,s=self.command_session(40)
+        self.assertTrue(observe.run_command(s,vt,lambda label:None,'after-first-write','w copy.txt',re.compile(rb'\x1b\[24;1H:'),b'\x1b'))
+        self.assertTrue(s.done)
+    def test_a_command_that_ends_the_editor_is_not_waited_out(self):
+        vt,s=self.command_session(1,exits=True)
+        self.assertTrue(observe.run_command(s,vt,lambda label:None,'after-first-write','w copy.txt',re.compile(rb'\x1b\[24;1H:'),b'\x1b'))
+        self.assertFalse(s.alive());self.assertLess(s.pumps,20)
+    def test_a_command_prompt_that_never_opens_is_not_delivered(self):
+        class VT:
+            def rows(self):return ['']*24
+        class Session:
+            raw=bytearray()
+            def send(self,data):pass
+            def pump(self,seconds):pass
+            def alive(self):return True
+        with patch.object(observe,'ANSWER_BOUND',0.05):
+            self.assertFalse(observe.run_command(Session(),VT(),lambda label:None,'x','w',re.compile(rb'\x1b\[24;1H:'),b'\x1b'))
     def test_all_nine_intents(self):
         for c in MANIFEST:self.assertEqual(verdict(c['name'])['kind'],'pass',c['name'])
     def test_complete_copy_but_dead_editor_is_red(self):
