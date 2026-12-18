@@ -172,6 +172,28 @@ class Tests(unittest.TestCase):
         with patch.object(observe.time,'monotonic',side_effect=now),patch.object(observe.time,'sleep',side_effect=sleep):
             r=observe.direct_quit(s,lambda label:None)
         self.assertFalse(r['clean']);self.assertFalse(r['exit_before_hangup']);self.assertGreaterEqual(clock[0],observe.ANSWER_BOUND)
+    def screen_session(self,shows_after):
+        """A session whose screen shows 'other.txt' only `shows_after` pumps after its key."""
+        class VT:
+            row=''
+            def rows(self):return ['']*23+[self.row]
+        vt=VT()
+        class Session:
+            raw=bytearray();pumps=0;due=None;keys=[]
+            def send(self,data):self.keys.append(data);self.due=self.pumps+shows_after
+            def pump(self,seconds):
+                self.pumps+=1
+                if self.due is not None and self.pumps>=self.due:self.raw+=b'drawn';vt.row=' L  other.txt'
+            def alive(self):return True
+        return vt,Session()
+    def test_a_slow_screen_after_a_key_is_waited_for(self):
+        vt,s=self.screen_session(40)
+        self.assertTrue(observe.key_until(s,vt,lambda label:None,'open-other',b'\x1b[1;5S',lambda rows:'other.txt' in rows[23]))
+        self.assertEqual(s.keys,[b'\x1b[1;5S'])
+    def test_a_screen_that_never_comes_fails_at_the_bound(self):
+        vt,s=self.screen_session(10**9)
+        with patch.object(observe,'ANSWER_BOUND',0.05):
+            self.assertFalse(observe.key_until(s,vt,lambda label:None,'open-other',b'\x1b[1;5S',lambda rows:'other.txt' in rows[23]))
     def test_all_nine_intents(self):
         for c in MANIFEST:self.assertEqual(verdict(c['name'])['kind'],'pass',c['name'])
     def test_complete_copy_but_dead_editor_is_red(self):
