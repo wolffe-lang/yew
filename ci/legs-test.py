@@ -353,7 +353,9 @@ SLOWEST = {
     ("port", "ubuntu-24.04"): 66, ("port", "ubuntu-24.04-arm"): 57,
     # The macOS leg took 254.7-272.5 green (49712821731, 49681950722, 49341370562, 49190674141) and
     # was cut at its 286 in 49347051941, 49524541441, 49979375589 and 50173696402: 286.4, a lower bound.
-    ("port", "macos-latest"): 286.4,
+    # Its two fuzz steps left for macos-port-fuzz; without them its slowest is 92.7 (49347051941: 92.4
+    # before the cut and the 0.3 the green runs took after the search step).
+    ("port", "macos-latest"): 92.7,
     ("unit", None): 124.1,            # shard 8/8 in 45076451516 and 45130155672
     ("macos-unit", None): 102,
     # The port's macOS fuzz steps as families of their own: the step's slowest and 0.6 minutes of

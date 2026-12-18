@@ -19,9 +19,11 @@ MAC = "macos-latest"
 WORKLOAD = {
     # Frozen before changing selection. Step names, comments and warning-only
     # echo lines are not work; commands and step conditions remain covered.
-    'port': 'd3828e08f40dffac0906fb8d9edf8d1f79a8eb29a59ba0a006049e7a11203654',
+    # The port's two macOS fuzz steps moved unchanged to macos-port-fuzz.
+    'port': 'f583e601b53d03f3e3afd7b07ae0ce6eb765faf89a45f5df71ea4b61e7976c00',
     'unit': '64f495041bda714e834fcc4a52dc6e80af091a30ba733903dbb9cbe0382782b0',
     'macos-unit': 'bdb302d2a0be4f1bf3413df1f2fc80d14940747804c667dbc137cb6532279bea',
+    'macos-port-fuzz': '454de068fc489d1b6ef351172533b4d1ad0edef30a070ab16afb69cf0975b017',
     'fuzz': '884b806da8f1e9ef55773472d01bd4030152bd78d379f91f8d2ab7ab08bc4012',
     'checked-cases': 'f3adadf01e5968ba3cae30d5112d1a655836d43306b16b92a4630004b079cb5f',
     'oracle': 'b98addf3ea1da539def5714fa1c8a3f9d2b04ffca6b3cb2ab17281bcc663ac87',
@@ -128,7 +130,7 @@ def validate(text):
     checks["nightly-linux-workload-preserved"] = bool(WORKLOAD) and all(
         workload_digest(text, key) == digest for key, digest in WORKLOAD.items())
     alert = block(text, "nightly-red")
-    required = {"legs", "port", "unit", "macos-unit", "fuzz", "checked-cases", "oracle",
+    required = {"legs", "port", "unit", "macos-unit", "macos-port-fuzz", "fuzz", "checked-cases", "oracle",
                 "oracle-cmdcomp", "macos-cmdcomp", "macos-fuzz", "macos-perf"}
     needs = re.search(r"^    needs: \[([^\]]+)\]$", alert, re.M)
     checks["nightly-failure-alert-wired"] = bool(needs and set(needs[1].split(", ")) == required
@@ -152,6 +154,8 @@ def validate(text):
     checks["nightly-full-fanout-preserved"] = (
         "shard: [1, 2, 3, 4, 5, 6, 7, 8]" in block(text, "macos-unit")
         and "contains(needs.legs.outputs.matrix_port, 'macos-latest')" in block(text, "macos-unit")
+        and "family: [port-shell, port-search]" in block(text, "macos-port-fuzz")
+        and "contains(needs.legs.outputs.matrix_port, 'macos-latest')" in block(text, "macos-port-fuzz")
         and "family: [against-c-1, against-c-2, against-c-3, against-c-4]" in block(text, "macos-fuzz")
         and "needs.legs.outputs.macos_fuzz == 'true'" in block(text, "macos-fuzz")
         and "family: [editor, components]" in block(text, "macos-perf")

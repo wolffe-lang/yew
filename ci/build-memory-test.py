@@ -332,11 +332,12 @@ def no_build_families(work):
 WORKFLOWS = {
     # ci.yml with the trunk push lookup: the legs job reads runs, names its tree and hands its
     # The macOS harness build moved unchanged to its own job.
-    ".github/workflows/ci.yml": "e56f4601c59c9905c4bcd4bb77fccc11a54b7e92f2e280a8ce3256776bc559ad",
+    # The port's two macOS fuzz steps moved to macos-port-fuzz, with its memory report.
+    ".github/workflows/ci.yml": "99873fba371431b6ec2c298db104cb6c11f234c62459d30679259cadd86a1ea5",
     ".github/workflows/toyvm.yml": "dd36e8c9db62dfe80a252f6a064524b528762d0a48646984fbca54a7d70dd89f",
     ".github/workflows/float-hosts.yml": "8cf81c1fa1b90dd0b994ab270e4f3d5f6d279955219ed09aae7ef6aab34f9efb",
 }
-JOBS = {"port", "unit", "macos-unit", "fuzz", "checked-cases", "oracle", "oracle-cmdcomp", "macos-cmdcomp", "macos-fuzz", "macos-perf"}
+JOBS = {"port", "unit", "macos-unit", "macos-port-fuzz", "fuzz", "checked-cases", "oracle", "oracle-cmdcomp", "macos-cmdcomp", "macos-fuzz", "macos-perf"}
 
 
 def workflow_workload(text):

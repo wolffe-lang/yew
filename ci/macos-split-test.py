@@ -132,8 +132,9 @@ def validate(text):
     port = job(text, "port")
     cap = re.search(r"^    timeout-minutes: \$\{\{ matrix\.os == 'macos-latest' && (\d+) \|\| (\d+) \}\}$", port, re.M)
     # #120: macOS 250 (its leg took 189 in the nightly 42862922049). Since
-    # the syntax engine it took 219.8 (the nightly 45048816590): 286.
-    assert cap is not None and int(cap.group(1)) == 286
+    # the syntax engine it took 219.8 (the nightly 45048816590): 286. Its two
+    # fuzz steps then moved to macos-port-fuzz: 125 (ci/legs-test.py L6).
+    assert cap is not None and int(cap.group(1)) == 125
     assert int(cap.group(2)) >= 90
     # #120: fuzz_panes alone in its family on both hosts, fuzz_cmdparse
     # without it, every cap at least 30 % over the measured time.
@@ -209,7 +210,7 @@ def validate(text):
     assert "          name: macos-cmdcomp\n" in perf and "tar -xzf target/macos-input/macos-cmdcomp.tar.gz" in perf
     assert 'test "$(cat target/macos-cmdcomp-head)" = "$(git rev-parse HEAD)"' in perf
     assert "test -x target/perf-cmdcomp/perf-cmdcomp" in perf
-    assert "needs: [legs, port, unit, macos-unit, fuzz, checked-cases, oracle, oracle-cmdcomp, macos-cmdcomp, macos-fuzz, macos-perf]" in job(text, "nightly-red")
+    assert "needs: [legs, port, unit, macos-unit, macos-port-fuzz, fuzz, checked-cases, oracle, oracle-cmdcomp, macos-cmdcomp, macos-fuzz, macos-perf]" in job(text, "nightly-red")
 
 
 def main():
