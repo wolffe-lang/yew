@@ -75,6 +75,38 @@ class Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             with self.assertRaisesRegex(AssertionError,'exited before answering'):
                 observe.wait_answer(Session(),lambda label:None,'x-read-text',b'k',Path(d)/'dump.bin')
+    def prompt(self,draws):
+        """A VT and a session whose prompt closes on the Escape numbered in `draws`; each Escape is
+        drawn only after `delay` pumps (a synced write holding the editor)."""
+        class VT:
+            mode=':'
+            def rows(self):return ['']*23+[' L ' if self.mode=='L' else ':w copy.txt']
+        vt=VT()
+        class Session:
+            raw=bytearray();escapes=0;pumps=0;delay=0;due=None
+            def send(self,data):
+                assert data==b'\x1b';self.escapes+=1;self.due=self.pumps+self.delay
+            def pump(self,seconds):
+                self.pumps+=1
+                if self.due is not None and self.pumps>=self.due:
+                    self.due=None;self.raw+=b'drawn'
+                    if self.escapes==draws:vt.mode='L'
+            def alive(self):return True
+        return vt,Session()
+    def test_a_slow_escape_is_waited_for_before_another_is_sent(self):
+        vt,s=self.prompt(1);s.delay=40;labels=[]
+        observe.leave_prompt(s,vt,labels.append,'after-first',b'\x1b')
+        self.assertEqual(s.escapes,1);self.assertEqual(vt.mode,'L');self.assertEqual(labels,['after-first-escape-1'])
+    def test_a_prompt_that_needs_two_escapes_gets_two(self):
+        vt,s=self.prompt(2);s.delay=1
+        observe.leave_prompt(s,vt,lambda label:None,'after-first',b'\x1b')
+        self.assertEqual(s.escapes,2);self.assertEqual(vt.mode,'L');self.assertLess(s.pumps,20)
+    def test_a_prompt_that_never_closes_fails_at_the_bound(self):
+        vt,s=self.prompt(1);s.delay=10**9
+        with patch.object(observe,'ANSWER_BOUND',0.05):
+            with self.assertRaisesRegex(AssertionError,'did not return to L'):
+                observe.leave_prompt(s,vt,lambda label:None,'after-first',b'\x1b')
+        self.assertEqual(s.escapes,3)
     def test_all_nine_intents(self):
         for c in MANIFEST:self.assertEqual(verdict(c['name'])['kind'],'pass',c['name'])
     def test_complete_copy_but_dead_editor_is_red(self):
