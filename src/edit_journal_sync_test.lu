@@ -7,8 +7,9 @@
 //! with a notice. At half of either a request goes out at once. Each case runs alone with `YEW_JOURNAL_SYNC_CASE=N`; all
 //! run in order without it. The helper here is the test transport: it
 //! records requests and answers only when a case says so, with the
-//! result the case names. A fake clock (`ed.now_ms`) drives the 50 ms
-//! request rule.
+//! result the case names. A fake clock (`ed.now_ms`) drives the request
+//! rules (a request rides any turn once the oldest unsynced record is 25 ms
+//! old; the 50 ms timer bounds a pause) and the lazy reading of answers.
 
 use edit
 use text
@@ -192,8 +193,10 @@ fn discarded_answer(mut ed: edit.Ed, b: int) -> bool {
         logged(util.LOG_ERROR, SYNC_FAILED) == 0
 }
 
-// The 50 ms rule on a fake clock: an open typing run is asked for when its
-// oldest record is 50 ms old, not before.
+// The request rule on a fake clock: an open typing run is asked for at any
+// turn once its oldest record is 25 ms old, not before; the loop's timer
+// stays at 50 ms for a pause. The request in flight is then waited on lazily,
+// until its own 50 ms.
 fn age_rule(mut ed: edit.Ed, b: int) -> bool {
     edit.jsync_seam(mut ed)
     if !set_sync(mut ed, "background") || !insert_mode(mut ed) { return false }
@@ -203,13 +206,13 @@ fn age_rule(mut ed: edit.Ed, b: int) -> bool {
     if put(mut ed, "y") != edit.CMD_OK { return false }
     edit.jsync_pump(mut ed)
     if edit.jsync_seam_sent(ed) != 0 || edit.jsync_deadline(ed, 1010) != 40 { return false }
-    ed.now_ms = 1049
+    ed.now_ms = 1024
     edit.jsync_pump(mut ed)
-    if edit.jsync_seam_sent(ed) != 0 || edit.jsync_deadline(ed, 1049) != 1 { return false }
-    ed.now_ms = 1050
+    if edit.jsync_seam_sent(ed) != 0 || edit.jsync_deadline(ed, 1024) != 26 { return false }
+    ed.now_ms = 1025
     edit.jsync_pump(mut ed)
     edit.jsync_seam_sent(ed) == 1 &&
-        edit.jsync_deadline(ed, 1050) == -1 &&
+        edit.jsync_deadline(ed, 1025) == 50 &&
         edit.jsync_pending(ed) == 2 &&
         edit.jsync_inline_syncs(ed, b) == 0 &&
         body(ed, b) == "xyabc"
@@ -394,6 +397,101 @@ fn half_limit(mut ed: edit.Ed, b: int) -> bool {
         body(ed, b).len == 16 + 65536 + 3
 }
 
+// Answers are read lazily: with a request in flight, below half of either
+// bound and no workspace write in flight, the answer pipe does not wake the
+// loop, and the loop's deadline is the request's own 50 ms; a workspace write
+// in flight, or half of a bound, has the pipe watched again.
+fn lazy_answer(mut ed: edit.Ed, b: int) -> bool {
+    edit.jsync_seam(mut ed)
+    if !set_sync(mut ed, "background") || !insert_mode(mut ed) { return false }
+    ed.now_ms = 1000
+    if put(mut ed, "l") != edit.CMD_OK || !escape(mut ed) { return false }
+    edit.jsync_pump(mut ed)
+    if edit.jsync_seam_sent(ed) != 1 || !edit.jsync_inflight(ed) { return false }
+    if edit.jsync_watch_reply(mut ed.journals, mut ed.state.queue, 1000) ||
+        edit.jsync_deadline(ed, 1000) != 50 {
+        return false
+    }
+    ed.state.queue.active = 7
+    let writing = edit.jsync_watch_reply(mut ed.journals, mut ed.state.queue, 1000)
+    ed.state.queue.active = 0
+    if !writing || edit.jsync_watch_reply(mut ed.journals, mut ed.state.queue, 1010) {
+        return false
+    }
+    if !insert_mode(mut ed) { return false }
+    var i = 0
+    while i < 14 {
+        if put(mut ed, "l") != edit.CMD_OK { return false }
+        i += 1
+    }
+    if edit.jsync_pending(ed) != 15 ||
+        edit.jsync_watch_reply(mut ed.journals, mut ed.state.queue, 1010) {
+        return false
+    }
+    if put(mut ed, "l") != edit.CMD_OK { return false }
+    edit.jsync_pending(ed) == 16 &&
+        edit.jsync_watch_reply(mut ed.journals, mut ed.state.queue, 1010) &&
+        edit.jsync_deadline(ed, 1010) == -1 &&
+        edit.jsync_seam_sent(ed) == 1 &&
+        body(ed, b).len == 16 + 3
+}
+
+// When typing stops with a request in flight and its pipe unwatched, the
+// loop wakes at the request's send time + 50 ms; from then on the pipe is
+// watched and its answer wakes the loop.
+fn idle_pickup(mut ed: edit.Ed, b: int) -> bool {
+    edit.jsync_seam(mut ed)
+    if !set_sync(mut ed, "background") || !insert_mode(mut ed) { return false }
+    ed.now_ms = 1000
+    if put(mut ed, "i") != edit.CMD_OK || !escape(mut ed) { return false }
+    edit.jsync_pump(mut ed)
+    if edit.jsync_seam_sent(ed) != 1 { return false }
+    if edit.jsync_deadline(ed, 1000) != 50 ||
+        edit.jsync_watch_reply(mut ed.journals, mut ed.state.queue, 1000) {
+        return false
+    }
+    if edit.jsync_deadline(ed, 1049) != 1 ||
+        edit.jsync_watch_reply(mut ed.journals, mut ed.state.queue, 1049) {
+        return false
+    }
+    if !edit.jsync_watch_reply(mut ed.journals, mut ed.state.queue, 1050) ||
+        edit.jsync_deadline(ed, 1050) != -1 {
+        return false
+    }
+    ed.now_ms = 1053
+    edit.jsync_seam_answer(mut ed, edit.JSYNC_OK) &&
+        edit.jsync_pending(ed) == 0 &&
+        edit.jsync_deadline(ed, 1053) == -1 &&
+        edit.jsync_watch_reply(mut ed.journals, mut ed.state.queue, 1053) &&
+        edit.jsync_inline_syncs(ed, b) == 0
+}
+
+// A request rides a turn that happens anyway: typing at one key per 12 ms,
+// the key whose turn finds the oldest record 25 ms old sends it, with every
+// record so far, before the 50 ms timer.
+fn piggyback_25(mut ed: edit.Ed, b: int) -> bool {
+    edit.jsync_seam(mut ed)
+    if !set_sync(mut ed, "background") || !insert_mode(mut ed) { return false }
+    var t = 1000
+    while t < 1025 {
+        ed.now_ms = t
+        if put(mut ed, "p") != edit.CMD_OK { return false }
+        edit.jsync_pump(mut ed)
+        if edit.jsync_seam_sent(ed) != 0 { return false }
+        t += 12
+    }
+    if edit.jsync_deadline(ed, 1024) != 26 { return false }
+    ed.now_ms = 1036
+    if put(mut ed, "p") != edit.CMD_OK { return false }
+    edit.jsync_pump(mut ed)
+    let (_, len) = edit.jsync_seam_request(ed, 0)
+    edit.jsync_seam_sent(ed) == 1 &&
+        edit.jsync_pending(ed) == 4 &&
+        len == text.journal_sent_len(ed.bufs[b].ec.jrnl) &&
+        edit.jsync_inline_syncs(ed, b) == 0 &&
+        body(ed, b) == "ppppabc"
+}
+
 fn run(mut ed: edit.Ed, b: int, n: int) -> bool {
     match n {
         0 => option_default(mut ed, b),
@@ -407,7 +505,10 @@ fn run(mut ed: edit.Ed, b: int, n: int) -> bool {
         8 => switch_inline(mut ed, b),
         9 => refused_helper(mut ed, b),
         10 => helper_lost(mut ed, b),
-        _ => half_limit(mut ed, b),
+        11 => half_limit(mut ed, b),
+        12 => lazy_answer(mut ed, b),
+        13 => idle_pickup(mut ed, b),
+        _ => piggyback_25(mut ed, b),
     }
 }
 
@@ -448,6 +549,9 @@ fn main() -> int {
         "refused-helper",
         "helper-lost",
         "half-limit",
+        "lazy-answer",
+        "idle-pickup",
+        "piggyback-25",
     ]
     let selection = env_get("YEW_JOURNAL_SYNC_CASE") else ""
     let chosen = selection.to_int() else -1
