@@ -45,6 +45,25 @@ def wait_answer(s,sync,label,key,f):
   s.pump(.05)
  s.pump(.05);sync(label);return f.exists()
 
+def settle(s,since,quiet=.1):
+ """Wait, at most ANSWER_BOUND seconds, until the editor has drawn past `since` (a length of its
+ output) and then gone quiet for `quiet` seconds; a synced write can hold it for seconds."""
+ end=time.monotonic()+ANSWER_BOUND
+ while len(s.raw)<=since and time.monotonic()<end:
+  assert s.alive(),'editor exited before drawing'
+  s.pump(.05)
+ while len(s.raw)>since and time.monotonic()<end:
+  last=len(s.raw);s.pump(quiet)
+  if len(s.raw)==last:break
+
+def leave_prompt(s,vt,sync,label,esc):
+ """Close a prompt with at most three Escapes, each sent only after the editor drew the last."""
+ for n in range(3):
+  if vt.rows()[23].startswith(' L '):return
+  assert s.alive(),'editor exited while cancelling the prompt'
+  since=len(s.raw);s.send(esc);settle(s,since);sync(label+'-escape-'+str(n+1))
+ assert vt.rows()[23].startswith(' L '),'C/port modal cancellation did not return to L'
+
 def wait_fixture(s,vt,sync,timeout=10,needle='foo.bar  baz'):
  end=time.monotonic()+timeout
  while time.monotonic()<end:
@@ -91,12 +110,7 @@ def row(r,item,kind,root):
    result['observations'][label]=data;return bytes.fromhex(data['hex'])
   def command(label,text):
    assert s.ex(text),'command input not delivered';take(label);return s.alive()
-  def document_mode(label):
-   for n in range(3):
-    if vt.rows()[23].startswith(' L '):return
-    assert s.alive(),'editor exited while cancelling the prompt'
-    take(label+'-escape-'+str(n+1),r.ESC)
-   assert vt.rows()[23].startswith(' L '),'C/port modal cancellation did not return to L'
+  def document_mode(label):leave_prompt(s,vt,sync,label,r.ESC)
   try:
    s=r.editing['Session'](str(item['binary']),str(root),env,raw);wait_fixture(s,vt,sync)
    if kind=='save-as-second-unsaved':
