@@ -47,11 +47,12 @@ The format follows Keep a Changelog; the port has no release yet.
   when an undo step closes. `inline`, the default, keeps the sync on the
   thread that reads the keyboard, as before: nothing changes unless the
   option is set.
-- With `background`, the workspace's helper process syncs the journal,
-  one request at a time, when a step closes or when the oldest unsynced
-  edit is 50 ms old. Every edit is still written to the journal before it
-  is shown, so a crash of the editor alone loses nothing. A power loss can
-  lose at most the last 32 edits and 128 KiB of their text across all
+- With `background`, the workspace's helper process syncs the journal, one
+  request at a time, when a step closes, when the oldest unsynced edit is
+  50 ms old, or as soon as 16 edits or 64 KiB of their text wait unsynced,
+  half the limit below. Every edit is still written to the journal before
+  it is shown, so a crash of the editor alone loses nothing. A power loss
+  can lose at most the last 32 edits and 128 KiB of their text across all
   files. At that limit the next edit is refused with "crash journal
   waiting for disk: edit not applied" until the helper answers; a single
   larger edit is synced at once on the editor's thread. A failed sync in

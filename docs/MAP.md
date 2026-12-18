@@ -554,15 +554,17 @@ mode differ, in `tools/goldens-exit-divergences.txt`.
   one detached helper that already writes the workspace state, is asked to
   sync the journal: one request at a time (`YWS1 J` with the journal's
   generation, length, device, inode and path; answered `YWS1 S`), sent at
-  a boundary or when the oldest unsynced record is 50 ms old. The helper
-  opens the journal read-only, checks its device, inode and length, syncs
-  and closes it; it never reads a record and holds no descriptor between
-  requests. At most 32 records and 128 KiB of their payload, over every
-  file, wait unsynced. At that cap a document edit waits at most 50 ms for
-  the helper and is then refused with "crash journal waiting for disk:
-  edit not applied", with one log line a stall; a record past either bound
-  within one command syncs its journal on the input thread, after the
-  helper's answer. A failed helper sync fails the journal as a failed
+  a boundary, when the oldest unsynced record is 50 ms old, or as soon as
+  the unsynced records reach half the cap below (16 records or 64 KiB,
+  over every file), so that a healthy disk answers before the cap. The
+  helper opens the journal read-only, checks its device, inode and length,
+  syncs and closes it; it never reads a record and holds no descriptor
+  between requests. At most 32 records and 128 KiB of their payload, over
+  every file, wait unsynced. At that cap a document edit waits at most 50
+  ms for the helper and is then refused with "crash journal waiting for
+  disk: edit not applied", with one log line a stall; a record past either
+  bound within one command syncs its journal on the input thread, after
+  the helper's answer. A failed helper sync fails the journal as a failed
   inline sync does. With no helper (a clean session, a reader of another
   session's workspace, a helper that stopped or cannot sync a read-only
   handle) every boundary syncs inline after one log line. Turning the
