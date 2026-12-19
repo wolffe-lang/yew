@@ -20,6 +20,8 @@ WORKLOAD = {
     # Frozen before changing selection. Step names, comments and warning-only
     # echo lines are not work; commands and step conditions remain covered.
     # The port's two macOS fuzz steps moved unchanged to macos-port-fuzz.
+    # The two perf_cmdcomp jobs fetch C yew's tree through fetch_git, which
+    # tries a transport failure again; the fetch is otherwise the same.
     'port': 'f583e601b53d03f3e3afd7b07ae0ce6eb765faf89a45f5df71ea4b61e7976c00',
     'unit': '64f495041bda714e834fcc4a52dc6e80af091a30ba733903dbb9cbe0382782b0',
     'macos-unit': 'bdb302d2a0be4f1bf3413df1f2fc80d14940747804c667dbc137cb6532279bea',
@@ -27,8 +29,8 @@ WORKLOAD = {
     'fuzz': '884b806da8f1e9ef55773472d01bd4030152bd78d379f91f8d2ab7ab08bc4012',
     'checked-cases': 'f3adadf01e5968ba3cae30d5112d1a655836d43306b16b92a4630004b079cb5f',
     'oracle': 'b98addf3ea1da539def5714fa1c8a3f9d2b04ffca6b3cb2ab17281bcc663ac87',
-    'oracle-cmdcomp': '427dcf4700b6a12fe37924043a0549a182b743ddda1201f8078b0d1dc0a30e69',
-    'macos-cmdcomp': '9db437a10fb8faeee33a7cc353bca054f82d514fe797005b77d59da4075979fe',
+    'oracle-cmdcomp': '0a16f9db4cb3d18827ad0d1899dc9aacc06646dd0033a3d14024074b7e7cd769',
+    'macos-cmdcomp': '5b186bd7115b77e0e064d12499f1cdb354d032d9f061550665c819faf844761b',
     'macos-fuzz': 'c1ff06d2382ffadf309a91ac81bb4cd6697f26cd3febf44312522a3fcaf68c26',
     'macos-perf': '116ded90edf06e20869128531e8d9a76e863c6953fb125f6dfcf1e1d0aeeed4e',
 }

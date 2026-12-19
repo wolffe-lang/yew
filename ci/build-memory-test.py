@@ -331,9 +331,10 @@ def no_build_families(work):
 
 WORKFLOWS = {
     # The CI fingerprint includes the PR smoke selectors, the native Mac
-    # smoke job (which has no memory report), trunk grouping, and the port's
-    # two macOS fuzz steps in macos-port-fuzz with its memory report.
-    ".github/workflows/ci.yml": "57d4389a4a12ec9f0b9a4d5b174fbb18f3ca2a9a08946f07c109fdc871e70936",
+    # smoke job (which has no memory report), trunk grouping, the port's
+    # two macOS fuzz steps in macos-port-fuzz with its memory report, and
+    # the perf_cmdcomp jobs' C tree fetched through fetch_git.
+    ".github/workflows/ci.yml": "03ce0138791b2a857dadb852e288e4f214018da6928f836c45b2dcccbc48733c",
     ".github/workflows/toyvm.yml": "dd36e8c9db62dfe80a252f6a064524b528762d0a48646984fbca54a7d70dd89f",
     ".github/workflows/float-hosts.yml": "8cf81c1fa1b90dd0b994ab270e4f3d5f6d279955219ed09aae7ef6aab34f9efb",
 }
