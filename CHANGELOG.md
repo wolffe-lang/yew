@@ -5,6 +5,19 @@ The format follows Keep a Changelog; the port has no release yet.
 
 ## Unreleased
 
+### A pinned tree's fetch is tried again after a transport failure (2026-12-19)
+
+- CI: a `git fetch` of a pinned tree stalled 300 seconds on "SSL connection
+  timeout" and failed a job twice in one day (jobs 155512450112 and
+  155610509812): once for C yew's tree in `tools/build-fakeclip`, once for
+  the std tree in `tools/fetch-toolchain`. Those fetches, and the same ones
+  in `tools/build-fakelsp`, `tools/oracle` and the two perf_cmdcomp jobs, now
+  go through `fetch_git` in `tools/lib-fetch.sh`. As the archive downloads
+  already were, a fetch that could not reach the server or got a 5xx, 408
+  or 429 is tried again after 10 seconds and then 30; a commit the server
+  does not hold, or another 4xx, is refused at once. Each caller still
+  checks the fetched commit against its pin.
+
 ### The macOS port leg's two fuzz steps run in a job of their own (2026-12-18)
 
 - CI: the port job's macOS leg was cut at its 286-minute limit four times
