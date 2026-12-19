@@ -22,9 +22,33 @@ for sleep that records them.
 - fetch-toolchain-uses-it: tools/fetch-toolchain downloads only through
   fetch_download, and runs curl nowhere else.
 
+The pinned trees come by `git fetch`, and a fetch that stalled 300 s on "SSL
+connection timeout" failed a CI job twice in a day, once for the std tree in
+tools/fetch-toolchain and once for C yew's tree in tools/build-fakeclip. Each row
+below runs `fetch_git` from tools/lib-fetch.sh under `set -eu`, with a stand-in
+for git ($YEW_FETCH_GIT) that records its arguments and answers by a plan, so no
+network is used; waits go to the same stand-in for sleep.
+
+- git-retry-ssl: a transport failure ("unable to access ...: SSL connection
+  timeout"), then the fetch. Exit 0 after two calls and one wait of 10 s.
+- git-retry-502: "The requested URL returned error: 502", then the fetch: the
+  same, named as the server's.
+- git-gives-up-ssl: the transport failure every time. It fails by name
+  (FETCH-FAILURE ... gave up after 3 attempts, the last one network), after three
+  calls and waits of 10 and 30 s.
+- git-refusal-ref: "upload-pack: not our ref", a commit the server does not
+  hold. A refusal: it fails by name (not retried) after one call and no wait.
+- git-refusal-403: "The requested URL returned error: 403": the same.
+- git-fetch-args: git is called exactly as before, `-C DIR fetch -q --depth 1
+  REPO REV`.
+- fetch-git-uses-it: tools/fetch-toolchain, tools/build-fakeclip,
+  tools/build-fakelsp, tools/oracle and .github/workflows/ci.yml fetch a pinned
+  tree only through fetch_git, and run `git ... fetch` nowhere else.
+
 Prints PASS or FAIL per row, then FETCH-RETRY-ROWS rows=N failed=M; exit 1 when
 any row fails. The digest check after the download is tools/fetch-toolchain's and
-is unchanged: a retried archive is staged only if it is the pinned one.
+is unchanged: a retried archive is staged only if it is the pinned one. Each
+caller of fetch_git still checks the fetched commit against its pin.
 """
 import http.server
 import os
@@ -153,10 +177,134 @@ def uses_it(work):
     return ""
 
 
+REPO = "https://example.invalid/sagitta"
+REV = "0123456789abcdef0123456789abcdef01234567"
+# What the stand-in for git writes to stderr for each planned answer; it exits 128
+# for each but "ok", as git does.
+ANSWERS = {
+    "ssl": "fatal: unable to access '%s/': SSL connection timeout" % REPO,
+    "http502": "fatal: unable to access '%s/': The requested URL returned error: 502" % REPO,
+    "http403": "fatal: unable to access '%s/': The requested URL returned error: 403" % REPO,
+    "notours": "fatal: remote error: upload-pack: not our ref %s" % REV,
+}
+STAND_IN_GIT = """#!/bin/sh
+# A stand-in for git: records its arguments, then answers by the plan, one line a
+# call; the last line repeats.
+n=1
+[ -f "$CALLS" ] && n=$(($(wc -l < "$CALLS") + 1))
+printf '%s\\n' "$*" >> "$CALLS"
+answer=$(sed -n "${n}p" "$PLAN")
+[ -n "$answer" ] || answer=$(tail -n 1 "$PLAN")
+[ "$answer" = ok ] && exit 0
+sed -n "s/^$answer //p" "$ANSWERS" >&2
+exit 128
+"""
+
+
+def run_git_plan(answers, work):
+    """-> (exit, calls as argument lines, stderr, waits)."""
+    work = Path(work)
+    calls, waits, plan, said = work / "calls", work / "waits", work / "plan", work / "answers"
+    plan.write_text("".join(a + "\n" for a in answers))
+    said.write_text("".join("%s %s\n" % kv for kv in ANSWERS.items()))
+    git = work / "git"
+    git.write_text(STAND_IN_GIT)
+    git.chmod(0o755)
+    sleeper = work / "sleep"
+    sleeper.write_text('#!/bin/sh\nprintf "%s\\n" "$1" >> "$WAITS"\n')
+    sleeper.chmod(0o755)
+    tree = work / "tree"
+    tree.mkdir()
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(work), "LANG": "C",
+           "SHELL": "/bin/sh", "TMPDIR": str(work), "WAITS": str(waits), "CALLS": str(calls),
+           "PLAN": str(plan), "ANSWERS": str(said), "YEW_FETCH_SLEEP": str(sleeper),
+           "YEW_FETCH_GIT": str(git)}
+    script = 'set -eu; . "$1/tools/lib-fetch.sh"; fetch_git "$2" "$3" "$4"'
+    done = subprocess.run(["/bin/sh", "-c", script, "sh", str(ROOT), str(tree), REPO, REV], env=env,
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+    called = calls.read_text().splitlines() if calls.exists() else []
+    slept = waits.read_text().split() if waits.exists() else []
+    return done.returncode, called, done.stderr, slept
+
+
+def git_retried_then_fetched(first, line):
+    def row(work):
+        code, called, err, waits = run_git_plan([first, "ok"], work)
+        if code != 0:
+            return "exit %d after %d call(s): %s" % (code, len(called), err.strip()[-200:])
+        if len(called) != 2 or waits != ["10"]:
+            return "exit 0 after %d calls and waits %s, expected 2 and ['10']" % (len(called), waits)
+        if line not in err or ANSWERS[first] not in err:
+            return "no attempt line, or git's own line not passed on, in: %s" % err.strip()[-200:]
+        return ("", "calls=%d waits=%s" % (len(called), ",".join(waits)))
+    return row
+
+
+def git_gives_up(work):
+    code, called, err, waits = run_git_plan(["ssl"], work)
+    if code == 0:
+        return "exit 0 from a git that only times out"
+    if len(called) != 3 or waits != ["10", "30"]:
+        return "%d calls and waits %s, expected 3 and ['10', '30']" % (len(called), waits)
+    want = "fetch-git: FETCH-FAILURE %s at %s: gave up after 3 attempts, the last one network" % (REPO, REV)
+    if want not in err:
+        return "not failed by name: %s" % err.strip()[-200:]
+    return ("", "exit=%d calls=%d waits=%s" % (code, len(called), ",".join(waits)))
+
+
+def git_refusal(answer, why):
+    def row(work):
+        code, called, err, waits = run_git_plan([answer], work)
+        if code == 0:
+            return "exit 0 from a git that refuses"
+        if len(called) != 1 or waits:
+            return "%d calls and waits %s, expected 1 and none" % (len(called), waits)
+        want = "fetch-git: FETCH-FAILURE %s at %s: %s, a refusal, not retried" % (REPO, REV, why)
+        if want not in err:
+            return "not refused by name: %s" % err.strip()[-200:]
+        return ("", "exit=%d calls=1" % code)
+    return row
+
+
+def git_args(work):
+    code, called, err, waits = run_git_plan(["ok"], work)
+    want = "-C %s fetch -q --depth 1 %s %s" % (Path(work) / "tree", REPO, REV)
+    if code != 0 or called != [want]:
+        return "exit %d, calls %s, expected exit 0 and [%r]" % (code, called, want)
+    return ""
+
+
+CALLERS = ("tools/fetch-toolchain", "tools/build-fakeclip", "tools/build-fakelsp", "tools/oracle",
+           ".github/workflows/ci.yml")
+
+
+def git_uses_it(work):
+    for path in CALLERS:
+        code = [line for line in (ROOT / path).read_text().splitlines() if not line.lstrip().startswith("#")]
+        raw = [line.strip() for line in code if re.search(r"(^|[\s;|&(])git(\s+-C\s+\S+)?\s+fetch\b", line)]
+        if raw:
+            return "%s runs git fetch itself: %s" % (path, raw[0])
+        if not any(re.search(r"(^|[\s;|&(])\.\s+(\"\$YEW_ROOT\"/)?tools/lib-fetch\.sh\b", line) for line in code):
+            return "%s does not source tools/lib-fetch.sh" % path
+        calls = sum(len(re.findall(r"\bfetch_git\b", line)) for line in code)
+        want = 2 if path.endswith("ci.yml") else 1
+        if calls != want:
+            return "%s calls fetch_git %d time(s), expected %d" % (path, calls, want)
+    return ""
+
+
 def main():
     rows = [("fetch-retry-618", retried_then_fetched(618)), ("fetch-retry-503", retried_then_fetched(503)),
             ("fetch-gives-up-618", gives_up), ("fetch-refusal-404", refusal),
-            ("fetch-toolchain-uses-it", uses_it)]
+            ("fetch-toolchain-uses-it", uses_it),
+            ("git-retry-ssl", git_retried_then_fetched(
+                "ssl", "fetch-git: attempt 1 of 3 failed (network, git exit 128); again in 10 s")),
+            ("git-retry-502", git_retried_then_fetched(
+                "http502", "fetch-git: attempt 1 of 3 failed (server, HTTP 502); again in 10 s")),
+            ("git-gives-up-ssl", git_gives_up),
+            ("git-refusal-ref", git_refusal("notours", "git exit 128")),
+            ("git-refusal-403", git_refusal("http403", "HTTP 403")),
+            ("git-fetch-args", git_args), ("fetch-git-uses-it", git_uses_it)]
     failed = 0
     (ROOT / "target").mkdir(exist_ok=True)
     for name, row in rows:
