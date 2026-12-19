@@ -11,11 +11,12 @@ def require_recording(rows):assert 'recording @a' in rows[23] and 'REC' in rows[
 def require_macro_buffer(rows):assert '*macro a*' in rows[0] and any('# yew-macro: 1' in line for line in rows),'not a macro source buffer'
 
 def direct_quit(s,sync):
- """Use the injected explicit quit_force binding, never :w/:q or a rename."""
+ """Use the injected explicit quit_force binding, never :w/:q or a rename. The editor may sync
+ files as it quits, so its exit is waited for up to ANSWER_BOUND seconds."""
  error=None
  try:
   if s.alive():s.send(b'\x1b');s.send(QUIT)
-  end=time.monotonic()+3
+  end=time.monotonic()+ANSWER_BOUND
   while s.alive() and time.monotonic()<end:s.pump(.05)
   s.pump(.1);sync('quit-drained')
  except BaseException:error=traceback.format_exc()
@@ -33,6 +34,67 @@ def api():
  spec=importlib.util.spec_from_file_location("saveas_vt",ROOT/"tests/selection/terminal.py")
  terminal=importlib.util.module_from_spec(spec);spec.loader.exec_module(terminal)
  return SimpleNamespace(terminal=terminal,editing=runpy.run_path(str(ROOT/"tools/editing-row"),run_name="editing_observer"),SEED=b"foo.bar  baz\n",ESC=b"\x1b")
+
+ANSWER_BOUND=10
+
+def wait_answer(s,sync,label,key,f):
+ """Send a read-only query key and wait for its answer file, at most ANSWER_BOUND seconds. The
+ editor writes the answer with a sync, which a busy disk can hold for seconds."""
+ s.send(key);end=time.monotonic()+ANSWER_BOUND
+ while not f.exists() and time.monotonic()<end:
+  assert s.alive(),'editor exited before answering'
+  s.pump(.05)
+ s.pump(.05);sync(label);return f.exists()
+
+def settle(s,since,quiet=.1):
+ """Wait, at most ANSWER_BOUND seconds, until the editor has drawn past `since` (a length of its
+ output) and then gone quiet for `quiet` seconds, or has exited; a synced write can hold it for
+ seconds."""
+ end=time.monotonic()+ANSWER_BOUND
+ while len(s.raw)<=since and time.monotonic()<end and s.alive():
+  s.pump(.05)
+ while len(s.raw)>since and time.monotonic()<end:
+  last=len(s.raw);s.pump(quiet)
+  if len(s.raw)==last:break
+
+def leave_prompt(s,vt,sync,label,esc):
+ """Close a prompt with at most three Escapes, each sent only after the editor drew the last."""
+ for n in range(3):
+  if vt.rows()[23].startswith(' L '):return
+  assert s.alive(),'editor exited while cancelling the prompt'
+  since=len(s.raw);s.send(esc);settle(s,since);sync(label+'-escape-'+str(n+1))
+ assert vt.rows()[23].startswith(' L '),'C/port modal cancellation did not return to L'
+
+def wait_screen(s,vt,sync,label,cond):
+ """Pump, at most ANSWER_BOUND seconds, until cond(vt.rows()) holds, syncing on each drawing."""
+ end=time.monotonic()+ANSWER_BOUND;n=-1
+ while True:
+  if len(s.raw)!=n:
+   n=len(s.raw);sync(label)
+   if cond(vt.rows()):return True
+  if time.monotonic()>=end or not s.alive():return False
+  s.pump(.05)
+
+def key_until(s,vt,sync,label,key,cond):
+ """Send one key and wait, at most ANSWER_BOUND seconds, for the screen it should bring."""
+ s.send(key);return wait_screen(s,vt,sync,label,cond)
+
+def holds(check):
+ """A screen check that asserts, as a predicate."""
+ def f(rows):
+  try:check(rows)
+  except AssertionError:return False
+  return True
+ return f
+
+def run_command(s,vt,sync,label,text,prompt,esc):
+ """Open the command line, then send `text` and its Enter in one write, as the session's own
+ `ex` does, and wait for the editor to draw again or exit. The editor handles every key a read
+ brings before it draws, and draws only after the command, its synced writes included, is done
+ (draw_order.py), so what the row reads next is the command's result."""
+ s.send(esc);mark=len(s.raw);s.send(b':')
+ if not wait_screen(s,vt,sync,label+'-prompt',lambda rows:prompt.search(s.raw,mark) is not None):return False
+ since=len(s.raw);s.send(text.encode()+b'\r');settle(s,since);sync(label);return True
 
 def wait_fixture(s,vt,sync,timeout=10,needle='foo.bar  baz'):
  end=time.monotonic()+timeout
@@ -73,28 +135,25 @@ def row(r,item,kind,root):
   def dump(label,path=True):
    for p in (dumpfile,pathfile):
     if p.exists():p.unlink()
-   take(label+'-read-text',b'\x1b[17;5~');assert dumpfile.exists(),'read-only text API failed'
+   assert wait_answer(s,sync,label+'-read-text',b'\x1b[17;5~',dumpfile),'read-only text API failed'
    data={'hex':dumpfile.read_bytes().hex(),'frame_rows':vt.rows()}
    if path:
-    take(label+'-read-path',b'\x1b[1;5Q');assert pathfile.exists(),'read-only path API failed';data['path']=pathfile.read_text()
+    assert wait_answer(s,sync,label+'-read-path',b'\x1b[1;5Q',pathfile),'read-only path API failed';data['path']=pathfile.read_text()
    result['observations'][label]=data;return bytes.fromhex(data['hex'])
   def command(label,text):
-   assert s.ex(text),'command input not delivered';take(label);return s.alive()
-  def document_mode(label):
-   for n in range(3):
-    if vt.rows()[23].startswith(' L '):return
-    assert s.alive(),'editor exited while cancelling the prompt'
-    take(label+'-escape-'+str(n+1),r.ESC)
-   assert vt.rows()[23].startswith(' L '),'C/port modal cancellation did not return to L'
+   assert run_command(s,vt,sync,label,text,r.editing['CMDLINE'],r.ESC),'command input not delivered';return s.alive()
+  def document_mode(label):leave_prompt(s,vt,sync,label,r.ESC)
   try:
    s=r.editing['Session'](str(item['binary']),str(root),env,raw);wait_fixture(s,vt,sync)
    if kind=='save-as-second-unsaved':
-    take('open-other',b'\x1b[1;5S');assert 'other.txt' in vt.rows()[23],'other buffer not opened'
+    assert key_until(s,vt,sync,'open-other',b'\x1b[1;5S',lambda rows:'other.txt' in rows[23]),'other buffer not opened'
     take('dirty-other',b'iOTHER_UNSAVED');take('leave-other-insert',r.ESC);assert dump('other-before')==b'OTHER_UNSAVEDother buffer\n';take('return-original',b'\x1b[1;5R')
    if kind in ('save-as-modified','save-as-readonly-destination','save-as-external-change-new-path'):
     take('dirty-original',b'iUNSAVED');take('leave-insert',r.ESC)
    if kind=='save-as-macro-buffer':
-    take('record',b'\x1b[21;5~');support.require_recording(vt.rows());take('motion',b'\x1b[24;5~');take('stop',b'\x1b[20;5~');assert 'recorded @a (1 events,' in vt.rows()[23];take('macro-edit',b'\x1b[18;5~');support.require_macro_buffer(vt.rows())
+    key_until(s,vt,sync,'record',b'\x1b[21;5~',holds(support.require_recording));support.require_recording(vt.rows());take('motion',b'\x1b[24;5~')
+    assert key_until(s,vt,sync,'stop',b'\x1b[20;5~',lambda rows:'recorded @a (1 events,' in rows[23]),'macro recording did not stop'
+    key_until(s,vt,sync,'macro-edit',b'\x1b[18;5~',holds(support.require_macro_buffer));support.require_macro_buffer(vt.rows())
    before=dump('before',kind!='save-as-macro-buffer');result['before_text_hex']=before.hex()
    target=original if kind=='save-current-path' else copy
    argument=str(target.relative_to(root)) if kind in ('save-as-readonly-destination','save-as-refused-path') else str(target)
