@@ -1,0 +1,115 @@
+//! A nonblocking advisory lock for cooperating yew processes. The descriptor
+//! holds flock, not a POSIX record lock. It is close-on-exec like all Wolf
+//! file handles. Fork-only children close their copies without unlocking.
+
+use util
+
+/// Another open file description holds the journal's owner lock.
+pub const JERR_HELD: int = 9
+
+struct JournalOwner {
+    path: str,
+    fd: int,
+    busy: bool,
+    pid: int,
+}
+
+fn owner_none() -> JournalOwner {
+    JournalOwner { path: "", fd: -1, busy: false, pid: 0 }
+}
+
+// The fallback is the existing, guarded journal path, not an edit refusal.
+// Report it once rather than on every new buffer or probe.
+var owner_warning: bool = false
+
+fn owner_unavailable(path: str) -> JournalOwner {
+    // # Safety: only the editor thread opens journals.
+    unsafe {
+        if !owner_warning {
+            owner_warning = true
+            util.log_warn("journal locking unavailable; continuing without a lock: {path}")
+        }
+    }
+    owner_none()
+}
+
+fn owner_matches(path: str, fd: int) -> bool {
+    let opened = fd_stat(fd)
+    let named = path_lstat(path)
+    private_regular(opened) && named.ok && named.dev == opened.dev && named.ino == opened.ino
+}
+
+// A PID is a display hint only. A crash can leave a stale one. Do not use
+// it to decide ownership and never signal it.
+fn owner_hint(fd: int) -> int {
+    let bytes = fs_read_chunk(fd, 12) else { return 0 }
+    if bytes.len < 2 || bytes.len > 11 || bytes[bytes.len - 1] as int != 10 { return 0 }
+    var pid = 0
+    for i in 0..bytes.len - 1 {
+        let digit = bytes[i] as int - 48
+        if digit < 0 || digit > 9 { return 0 }
+        pid = pid * 10 + digit
+    }
+    if pid <= 2147483647 then pid else 0
+}
+
+fn owner_take(jpath: str) -> JournalOwner {
+    let path = "{jpath}.owner"
+    for attempt in 0..4 {
+        let _ = attempt
+        let fd = fs_open_perm(path, 3 + 16, 384) else { return owner_unavailable(path) }
+        var held = false
+        fs_lock(fd, 2) else |e| match e {
+            busy => { held = true },
+            _ => {
+                fs_close(fd) else |_| {}
+                return owner_unavailable(path)
+            },
+        }
+        // A former owner may have removed the file between our open and
+        // lock. Never treat a lock on that old inode as a claim on the name.
+        if !owner_matches(path, fd) {
+            fs_close(fd) else |_| {}
+            continue
+        }
+        if held {
+            let hint = owner_hint(fd)
+            fs_close(fd) else |_| {}
+            return JournalOwner { path: path, fd: -1, busy: true, pid: hint }
+        }
+        fs_truncate(fd, 0) else |_| {}
+        fs_write_chunk(fd, "{os_pid()}\n".bytes()) else |_| {}
+        return JournalOwner { path: path, fd: fd, busy: false, pid: 0 }
+    }
+    // Repeated name turnover is not evidence that locking is unsupported.
+    JournalOwner { path: path, fd: -1, busy: true, pid: 0 }
+}
+
+fn owner_done(path: str, fd: int) {
+    if fd < 0 { return }
+    // Last protected operation. A successor checks the named inode after
+    // locking. Death before unlink leaves an unlocked, reusable file.
+    if owner_matches(path, fd) { fs_remove(path) else |_| {} }
+    fs_close(fd) else |_| {}
+}
+
+fn owner_release(owner: JournalOwner) { owner_done(owner.path, owner.fd) }
+
+fn owner_for(reg: JournalSet, realpath: str) -> JournalOwner {
+    let dir = journal_dir() else { return owner_none() }
+    if realpath.len == 0 || !util.mkdirs(dir, 448) { return owner_none() }
+    let path = journal_path(dir, realpath)
+    if registry_has(reg, path) { return owner_none() }
+    owner_take(path)
+}
+
+fn owner_refused(realpath: str, owner: JournalOwner) -> (Journal, int) {
+    var (j, reason) = journal_refused(realpath, JERR_HELD, "open")
+    j.owner_pid = owner.pid
+    (j, reason)
+}
+
+/// In the fork child only: do not retain a parent's locks after it dies.
+pub fn journal_child_close(reg: JournalSet) {
+    for fd in reg.owners { if fd >= 0 { fs_close(fd) else |_| {} } }
+}

@@ -4,11 +4,9 @@
 Two adaptations, each checked-in literal edit specifications:
   - the non-visual protocol extension of the test VT: tests/pty/vt.{c,h}
     (tests/oracle-vt/shift-capture.json), pins in target/oracle/vt.sha256;
-  - the harness, two specifications applied in order, the second on the
-    first's output (HARNESS_CHAIN): the read after the reap (yew#124,
-    tests/oracle-harness/restore-after-reap.json), then the exit keys an
-    approved exit divergence sends before C's quit (tests/oracle-harness/
-    exit-keys.json); pins in target/oracle/harness.sha256.
+  - the harness (HARNESS_CHAIN): the read after the reap (yew#124), the
+    approved exit keys, and the modifier change for one context-menu case;
+    specifications in tests/oracle-harness/, pins in target/oracle/harness.sha256.
 A later specification names its predecessor (`applies_after`) and pins the
 intermediate bytes it applies to (`before_sha256`): listed out of order, or
 off that pin, the chain is refused.
@@ -33,9 +31,10 @@ SPEC = ROOT/'tests/oracle-vt/shift-capture.json'
 HARNESS_FILES = frozenset(('tests/pty/harness.c',))
 HARNESS_SPEC = ROOT/'tests/oracle-harness/restore-after-reap.json'
 HARNESS_EXIT_SPEC = ROOT/'tests/oracle-harness/exit-keys.json'
+HARNESS_CTRL_MENU_SPEC = ROOT/'tests/oracle-harness/ctrl-shift-menu.json'
 # The harness's specifications in the order they apply, each on the last's
 # output.
-HARNESS_CHAIN = (HARNESS_SPEC, HARNESS_EXIT_SPEC)
+HARNESS_CHAIN = (HARNESS_SPEC, HARNESS_EXIT_SPEC, HARNESS_CTRL_MENU_SPEC)
 # (specs in order, the files they may change, the pin file, what the refusal
 # names)
 ADAPTATIONS = (

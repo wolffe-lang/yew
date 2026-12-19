@@ -4,11 +4,11 @@
     ci/legs.py [--event E] [--github-output FILE] [--json]
 
 `--event` also reads EVENT from the environment, which is how the
-workflow's `legs` job passes it in. Prints `matrix_port=` and
-`matrix_oracle=` (each a JSON list for `include:`), `macos_fuzz=` and
-`macos_perf=` (true or false: whether those jobs run), to --github-output
-(appended) and to standard output; with --json, one JSON object. The
-reason goes to standard error. Exit 0; 2 on a usage error.
+workflow's `legs` job passes it in. Prints the port and oracle matrices,
+Linux `unit_shards`, `checked_shards`, and `linux_fuzz` selection, and the
+Mac fuzz and perf flags to --github-output (appended) and standard output;
+with --json, one JSON object. The reason goes to standard error. Exit 0;
+2 on a usage error.
 
 SCHEDULE AND PROFILES. Monday through Saturday select the nightly profile:
 all Linux jobs, including the aarch64 refusal sentinel, and no hosted Mac
@@ -16,12 +16,12 @@ jobs. Sunday selects the full profile. The exact SCHEDULE expression from
 the event decides this; delayed delivery does not change coverage. Unknown
 schedule expressions refuse. Dispatch PROFILE is full by default, or nightly.
 
-A full-matrix pull request restores every Mac leg: port, eight unit shards,
-four fuzz families, oracle, hard command-completion harness build and two
-advisory performance families. An ordinary pull request keeps the Mac
-oracle and hard harness build but leaves the other Mac jobs. All Linux
-jobs remain selected on every event. Push selection and reuse below are
-unchanged. PLAN describes the actual profile in the log and step summary.
+A full-matrix pull request runs every Linux and Mac job. An ordinary pull
+request runs both Linux ports and oracles, hard Linux command completion,
+the first shard of units and checked cases, and a native macOS smoke. It
+does not run fuzz or the full Mac jobs. Trunk pushes keep every Linux job
+and the Mac selection and reuse below. PLAN describes the actual profile
+in the log and step summary.
 
 THE TRUNK PUSH'S macOS JOBS. Merges are fast-forwards, so a push to trunk
 runs the commit its pull request's run has just passed. On a `push` the
@@ -112,21 +112,29 @@ def selected_profile(event, labels=(), profile="full", schedule=""):
         if profile not in ("full", "nightly"):
             raise ValueError("profile must be full or nightly")
         return profile
-    return "full" if event == "pull_request" and "full-matrix" in labels else "standard"
+    if event == "pull_request":
+        return "full" if "full-matrix" in labels else "smoke"
+    return "standard"
 
 
 def legs(event, leave=(), labels=(), profile="full", schedule=""):
     """Return matrices and their reason; only pushes may reuse green kinds."""
     selected = selected_profile(event, labels, profile, schedule)
+    smoke = selected == "smoke"
+    out = {"unit_shards": [1] if smoke else list(range(1, 9)),
+           "checked_shards": [1] if smoke else list(range(1, 17)), "linux_fuzz": not smoke,
+           "macos_smoke": smoke}
     if selected == "full":
-        out = {"matrix_" + j: list(v) for j, v in MATRIX.items()}
+        out.update({"matrix_" + j: list(v) for j, v in MATRIX.items()})
         out.update(macos_fuzz=True, macos_perf=True)
         return out, "%s: full profile, every leg" % event
-    if selected == "nightly":
-        out = {"matrix_" + j: [l for l in v if l["os"] != MAC] for j, v in MATRIX.items()}
+    if selected in ("smoke", "nightly"):
+        out.update({"matrix_" + j: [l for l in v if l["os"] != MAC] for j, v in MATRIX.items()})
         out.update(macos_fuzz=False, macos_perf=False)
-        return out, "%s: nightly profile, every Linux leg, no hosted macOS" % event
-    out = {"matrix_" + j: [l for l in v if merge_leg(j, l)] for j, v in MATRIX.items()}
+        why = ("smoke profile, Linux ports and oracles, command completion, one unit and one checked shard, and native macOS smoke"
+               if smoke else "nightly profile, every Linux leg, no hosted macOS")
+        return out, "%s: %s" % (event, why)
+    out.update({"matrix_" + j: [l for l in v if merge_leg(j, l)] for j, v in MATRIX.items()})
     if "oracle-macos" in leave:
         out["matrix_oracle"] = [l for l in out["matrix_oracle"] if l["os"] != MAC]
     perf_selected = event != "pull_request"
@@ -307,13 +315,15 @@ def main():
     mac_port = any(l["os"] == MAC for l in out["matrix_port"])
     mac_oracle = any(l["os"] == MAC for l in out["matrix_oracle"])
     mac = "all" if mac_port and mac_oracle and out["macos_fuzz"] and out["macos_perf"] else (
-        "partial" if mac_port or mac_oracle or out["macos_fuzz"] or out["macos_perf"] else "none")
+        "partial" if mac_port or mac_oracle or out["macos_fuzz"] or out["macos_perf"] else
+        "smoke" if out["macos_smoke"] else "none")
     summary_line = ("PLAN event=%s profile=%s label_full_matrix=%s macos=%s "
-                    "schedule=%s unit_shards=8 checked_shards=16 fuzz_families=7 "
-                    "macos_unit_shards=%d macos_fuzz_families=%d macos_perf_families=%d macos_cmdcomp=%s") % (
+                    "schedule=%s unit_shards=%d checked_shards=%d fuzz_families=%d "
+                    "macos_unit_shards=%d macos_fuzz_families=%d macos_perf_families=%d macos_cmdcomp=%s macos_smoke=%s") % (
         a.event, selected, str("full-matrix" in labels).lower(), mac, json.dumps(schedule),
+        len(out["unit_shards"]), len(out["checked_shards"]), 7 if out["linux_fuzz"] else 0,
         8 if mac_port else 0, 4 if out["macos_fuzz"] else 0, 2 if out["macos_perf"] else 0,
-        str(mac_oracle).lower())
+        str(mac_oracle).lower(), str(out["macos_smoke"]).lower())
     print(summary_line, file=sys.stderr)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         try:

@@ -15,6 +15,14 @@ It must still exit cleanly within its budget. No other run sees the variable.
 A case in both tables has a frame of the port's and an exit of the port's:
 it runs alone in the shadow cwd against its port snapshot, with the exit
 row's keys, and both lines are printed. Either half off is the runner's red.
+
+A port snapshot stands in for the C golden of its own file name. A C case
+names its golden when it takes the snapshot, most often after itself but not
+always (`s18_cmdline_completion_menu` takes `cmdline_completion_menu`), so a
+listed case's port snapshot is `tests/divergences/` and its C golden's name.
+
+The single Ctrl-click menu case still compares the original C frame. Its
+isolated port run sends Ctrl+Shift via the pinned harness adaptation.
 """
 import hashlib
 import os
@@ -25,6 +33,8 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+CTRL_MENU_CASE = "s57_13_ctrl_click_menu"
+CTRL_MENU_SHA256 = "9ec068cae1deed3012e4e875a1715dcc8de429cb0178010072e57c10aa2f3bca"
 
 def authorization_valid(text):
     if re.fullmatch(r"ruling #[0-9]+", text):
@@ -37,6 +47,7 @@ def authorization_valid(text):
 
 def entries(tree, listing):
     rows = {}
+    snapshots = {}
     names = set(re.findall(r"^\s*C\(([a-z0-9_]+),", (tree / "tests/pty/registry.c").read_text(), re.M))
     for n, line in enumerate(listing.read_text().splitlines(), 1):
         if not line.strip() or line.startswith("#"): continue
@@ -48,7 +59,9 @@ def entries(tree, listing):
         path = (ROOT / expected).resolve()
         if not path.is_relative_to((ROOT / "tests/divergences").resolve()) or not path.is_file():
             raise ValueError(f"invalid port snapshot for {case}")
-        golden = tree / f"tests/pty/goldens/{case}.golden"
+        if snapshots.setdefault(path.name, path) != path:
+            raise ValueError(f"two port snapshots for the C golden {path.stem}")
+        golden = tree / "tests/pty/goldens" / path.name
         actual = hashlib.sha256(golden.read_bytes()).hexdigest()
         if not re.fullmatch(r"[0-9a-f]{64}", sha) or actual != sha:
             raise ValueError(f"C golden changed for {case}: expected {sha}, got {actual}; re-evaluate divergence")
@@ -92,9 +105,9 @@ def shadow(tree, out, rows):
         if item.name != "pty": (out / "tests" / item.name).symlink_to(item, target_is_directory=item.is_dir())
     for item in (tree / "tests/pty").iterdir():
         if item.name != "goldens": (out / "tests/pty" / item.name).symlink_to(item, target_is_directory=item.is_dir())
+    snapshots = {path.name: path for _, path in rows.values()}
     for item in (tree / "tests/pty/goldens").iterdir():
-        replacement = rows.get(item.stem)
-        (out / "tests/pty/goldens" / item.name).symlink_to(replacement[1] if replacement else item)
+        (out / "tests/pty/goldens" / item.name).symlink_to(snapshots.get(item.name, item))
     return out
 
 def alone(names, case):
@@ -113,22 +126,35 @@ def run(tree, binary, demo, filt, excluded, listing, exit_listing=None):
     # and sends exit keys only for a case the exit table names.
     env.pop("YEW_PTY_UPDATE", None)
     env.pop("YEW_PTY_EXIT_KEYS", None)
+    input_edit = selected & {CTRL_MENU_CASE}
+    if input_edit:
+        if CTRL_MENU_CASE in rows or CTRL_MENU_CASE in exits:
+            raise ValueError(f"{CTRL_MENU_CASE} must keep both its C frame and quit keys")
+        frame = tree / f"tests/pty/goldens/{CTRL_MENU_CASE}.golden"
+        if hashlib.sha256(frame.read_bytes()).hexdigest() != CTRL_MENU_SHA256:
+            raise ValueError(f"C golden changed for {CTRL_MENU_CASE}; re-evaluate the input difference")
+    env.pop("YEW_PTY_CTRL_SHIFT_MENU", None)
     cmd = [str(tree / "build/pty_runner"), "--demo", demo, "--yew", binary]
     status = 0
-    normal = selected - rows.keys() - exits.keys()
+    listed = rows.keys() | exits.keys() | input_edit
+    normal = selected - listed
     # A plain case whose name holds a listed one's (s57_13_doc_menu_ascii holds
     # s57_13_doc_menu) is skipped by the plain run's substring exclusion: it
     # runs alone, in the original tree. The plain run happens only for the
     # cases it can select; with none left the runner would answer "filter
     # selected no cases", a red run.
-    listed = rows.keys() | exits.keys()
     swallowed = {n for n in normal if any(d in n for d in listed) and not any(x in n for x in excluded)}
     if normal - swallowed:
-        env.update(YEW_PTY_FILTER=filt, YEW_PTY_EXCLUDE=",".join(sorted(excluded | rows.keys() | exits.keys())))
+        env.update(YEW_PTY_FILTER=filt, YEW_PTY_EXCLUDE=",".join(sorted(excluded | listed)))
         status |= subprocess.run(cmd, cwd=tree, env=env).returncode
     for case in sorted(swallowed):
         status |= subprocess.run(cmd, cwd=tree, env=dict(env, YEW_PTY_FILTER=case,
                                                          YEW_PTY_EXCLUDE=alone(names, case))).returncode
+    if input_edit:
+        one = dict(env, YEW_PTY_FILTER=CTRL_MENU_CASE, YEW_PTY_EXCLUDE=alone(names, CTRL_MENU_CASE),
+                   YEW_PTY_CTRL_SHIFT_MENU="1")
+        status |= subprocess.run(cmd, cwd=tree, env=one).returncode
+        print(f"DIVERGES-INPUT case={CTRL_MENU_CASE} reason=Ctrl+Shift+left opens the document menu", flush=True)
     for case in sorted(selected & (exits.keys() - rows.keys())):
         ruling, keys = exits[case]
         one = dict(env, YEW_PTY_FILTER=case, YEW_PTY_EXCLUDE=alone(names, case),

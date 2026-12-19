@@ -21,9 +21,9 @@
 //! since the 0.2.34 pin). **What wolf cannot do, named where the code
 //! meets it:** no module state of a run-time value, so
 //! C's process-global owner list is a value the caller threads
-//! (`JournalSet`); no advisory lock (`fcntl(F_SETLK)`,
-//! `lock_journal`, `journal.c:333-341`), so a second PROCESS editing the
-//! same file is not refused (the in-process owner check stands); no
+//! (`JournalSet`); the cross-process guard is flock on an owner file,
+//! not C's record lock (`journal.c:333-341`), so a C or older yew does not
+//! participate in this protocol; no
 //! `writev` on a file, so a record is assembled in one list and written
 //! once; the CRC table C builds once (`crc32_init`) would be module state
 //! of a `List` (`[mem.static.3]`), so the CRC is computed bitwise, the
@@ -61,11 +61,54 @@ pub const JERR_INVAL: int = 2
 /// Any other failure.
 pub const JERR_IO: int = 3
 
+/// The append or sync failed after the journal opened.
+pub const JERR_APPEND: int = 4
+
+/// The transaction barrier failed.
+pub const JERR_SYNC: int = 5
+
+/// The journal structure or a record was invalid.
+pub const JERR_DAMAGED: int = 6
+
+/// Short enough for the footer, with the full path in the log.
+pub fn journal_reason(reason: int) -> str {
+    match reason {
+        1 => "busy in this editor",
+        2 => "invalid path",
+        4 => "append failed; recovery off",
+        5 => "sync failed; recovery off",
+        6 => "damaged journal",
+        7 => "another session’s recovery data exists for this file",
+        8 => "file changed on disk",
+        9 => "another yew has this file open",
+        _ => "I/O error",
+    }
+}
+
+fn journal_refused(realpath: str, reason: int, stage: str) -> (Journal, int) {
+    let name = if realpath.len == 0 then "<empty>" else realpath
+    if reason == JERR_CHANGED {
+        util.log_warn("file changed on disk before edit: {name}")
+    } else {
+        util.log_error("crash journal {stage}: {journal_reason(reason)}: {name}")
+    }
+    var j = journal_none()
+    j.reason = reason
+    (j, reason)
+}
+
 /// An open journal (`Journal`, `journal.c:48-59`); `open` false is C's
 /// `NULL`. The `FileMeta` C borrows to clear `journal_pinned` is the
 /// caller's: `journal_discard` answers whether to clear it.
 pub struct Journal {
     fd: int,
+    source: str,
+    owner_fd: int,
+    owner_pid: int,
+    expected_size: int,
+    base_dev: int,
+    base_ino: int,
+    reason: int,
     path: str,
     base_path: str,
     dir: str,
@@ -78,6 +121,13 @@ pub struct Journal {
 pub fn journal_none() -> Journal {
     Journal {
         fd: -1,
+        source: "",
+        owner_fd: -1,
+        owner_pid: 0,
+        expected_size: -1,
+        base_dev: -1,
+        base_ino: -1,
+        reason: JERR_OK,
         path: "",
         base_path: "",
         dir: "",
@@ -107,11 +157,12 @@ struct JournalHeader {
 /// journal takes it.
 pub struct JournalSet {
     paths: List[str],
+    owners: List[int],
 }
 
 /// An empty owner list.
 pub fn journalset_new() -> JournalSet {
-    JournalSet { paths: List[str]() }
+    JournalSet { paths: List[str](), owners: List[int]() }
 }
 
 fn registry_has(reg: JournalSet, path: str) -> bool {
@@ -123,21 +174,26 @@ fn registry_has(reg: JournalSet, path: str) -> bool {
     false
 }
 
-fn registry_add(mut reg: JournalSet, path: str) {
+fn registry_add(mut reg: JournalSet, path: str, fd: int) {
     (mut reg.paths).push(path)
+    (mut reg.owners).push(fd)
 }
 
 fn registry_remove(mut reg: JournalSet, path: str) {
     var rest = List[str]()
+    var owners = List[int]()
     var removed = false
-    for p in reg.paths {
+    for i in 0..reg.paths.len {
+        let p = reg.paths[i]
         if !removed && p == path {
             removed = true
             continue
         }
         (mut rest).push(p)
+        (mut owners).push(reg.owners[i])
     }
     reg.paths = rest
+    reg.owners = owners
 }
 
 /// The CRC-32 starting state (`yew_crc32_begin`).
@@ -373,13 +429,23 @@ fn preserve_stale_path(
     want_ino: int,
     description: str,
 ) -> bool {
+    let (ok, _) = preserve_stale_as(path, dir, want_dev, want_ino, description)
+    ok
+}
+
+// The same, answering the name the file was kept under ("" when nothing
+// needed keeping).
+fn preserve_stale_as(path: str, dir: str, want_dev: int, want_ino: int, description: str) -> (
+    bool,
+    str,
+) {
     let before = path_lstat(path)
     if !before.ok {
-        return want_ino == -1 && before.missing
+        return (want_ino == -1 && before.missing, "")
     }
     if before.kind != KIND_FILE ||
         want_ino != -1 && (before.dev != want_dev || before.ino != want_ino) {
-        return false
+        return (false, "")
     }
     var suffix = 0
     var stale = ""
@@ -389,10 +455,10 @@ fn preserve_stale_path(
         var done = true
         fs_link(path, stale) else |e| match e {
             exists => { done = false },
-            cross_device => { return false },
-            denied => { return false },
-            not_found => { return false },
-            io => { return false },
+            cross_device => { return (false, "") },
+            denied => { return (false, "") },
+            not_found => { return (false, "") },
+            io => { return (false, "") },
         }
         if done {
             break
@@ -408,13 +474,13 @@ fn preserve_stale_path(
         stale_st.ino != before.ino ||
         !remove_quiet(path) {
         let _ = remove_quiet(stale)
-        return false
+        return (false, "")
     }
     if !fsync_directory(dir) {
-        return false
+        return (false, "")
     }
     util.log_warn("preserved stale {description} as {stale}")
-    true
+    (true, stale)
 }
 
 // `write_header`, `journal.c:568-592`: the 16 leading bytes, the path, the
@@ -444,21 +510,56 @@ fn header_bytes(realpath: str, meta: FileMeta, base_kind: int, base_crc: int) ->
 /// journal and, when none, why (`JERR_*`); sets `meta.journal_pinned`
 /// when the base is a hard link to the file.
 pub fn journal_open(mut reg: JournalSet, realpath: str, mut m: FileMeta) -> (Journal, int) {
+    journal_open_base(mut reg, realpath, mut m, false, List[byte]())
+}
+
+fn journal_open_base(
+    mut reg: JournalSet,
+    realpath: str,
+    mut m: FileMeta,
+    keep: bool,
+    saved: List[byte],
+) -> (Journal, int) {
+    let owner = owner_for(reg, realpath)
+    return journal_open_owned(mut reg, realpath, mut m, keep, saved, owner)
+}
+
+// The owner passes to the live journal only after the complete open.
+fn journal_open_owned(
+    mut reg: JournalSet,
+    realpath: str,
+    mut m: FileMeta,
+    keep: bool,
+    saved: List[byte],
+    owner: JournalOwner,
+) -> (Journal, int) {
+    if owner.busy { return owner_refused(realpath, owner) }
+    let (j, reason) = journal_create_or_adopt(mut reg, realpath, mut m, keep, saved, owner)
+    if !j.open { owner_release(owner) }
+    (j, reason)
+}
+
+fn journal_create_or_adopt(
+    mut reg: JournalSet,
+    realpath: str,
+    mut m: FileMeta,
+    keep: bool,
+    saved: List[byte],
+    owner: JournalOwner,
+) -> (Journal, int) {
     if realpath.len == 0 {
-        return (journal_none(), JERR_INVAL)
+        return journal_refused(realpath, JERR_INVAL, "open")
     }
     let dir = journal_dir() else {
-        util.log_error("cannot create crash journal directory: no state directory")
-        return (journal_none(), JERR_IO)
+        return journal_refused(realpath, JERR_IO, "no state directory")
     }
     if !util.mkdirs(dir, 448) {
-        util.log_error("cannot create crash journal directory: {dir}")
-        return (journal_none(), JERR_IO)
+        return journal_refused(realpath, JERR_IO, "create directory {dir}")
     }
     let path = journal_path(dir, realpath)
     let base_path = "{path}.base"
     if registry_has(reg, path) {
-        return (journal_none(), JERR_BUSY)
+        return journal_refused(realpath, JERR_BUSY, "open")
     }
     var created = true
     var fd = fs_open_perm(path, 4, 384) else |e| match e {
@@ -472,6 +573,7 @@ pub fn journal_open(mut reg: JournalSet, realpath: str, mut m: FileMeta) -> (Jou
         unsupported => { -1 },
         io => { -1 },
     }
+    if !created && keep { return journal_refused(realpath, JERR_CONFLICT, "keep") }
     if !created {
         fd = adopt_existing_journal(path, realpath, base_path, dir, m)
         if fd == OBSOLETE {
@@ -483,27 +585,31 @@ pub fn journal_open(mut reg: JournalSet, realpath: str, mut m: FileMeta) -> (Jou
         }
     }
     if fd < 0 {
-        util.log_error("cannot open crash journal {path}")
-        return (journal_none(), JERR_IO)
+        return journal_refused(realpath, JERR_IO, "open {path}")
     }
-    // No advisory lock in wolf 0.2.33 (C `lock_journal` here): a second
-    // process is not refused. The in-process owner check above stands.
     var base_kind = BASE_NONE
     if created {
+        var stage = "create base"
         var ok = preserve_stale_path(base_path, dir, -1, -1, "orphaned journal base")
         var base_crc = 0
         if ok {
-            let (made, kind, crc) = create_base(realpath, base_path, dir, m)
+            let (made, kind, crc) = if keep {
+                retained_base(base_path, dir, m, saved)
+            } else {
+                create_base(realpath, base_path, dir, m)
+            }
             ok = made
             base_kind = kind
             base_crc = crc
         }
         if ok {
+            stage = "write header"
             fs_write_chunk(fd, header_bytes(realpath, m, base_kind, base_crc)) else {
                 ok = false
             }
         }
         if ok && (!fsync_full(fd) || !fsync_directory(dir)) {
+            stage = "sync header or directory"
             ok = false
         }
         if !ok {
@@ -512,7 +618,10 @@ pub fn journal_open(mut reg: JournalSet, realpath: str, mut m: FileMeta) -> (Jou
             if base_kind != BASE_NONE {
                 let _ = remove_quiet(base_path)
             }
-            return (journal_none(), JERR_IO)
+            if stage == "create base" && !keep && file_disk_stamp(m, realpath) == DISK_MODIFIED {
+                return journal_refused(realpath, JERR_CHANGED, stage)
+            }
+            return journal_refused(realpath, JERR_IO, stage)
         }
     }
     var base_link = false
@@ -525,10 +634,19 @@ pub fn journal_open(mut reg: JournalSet, realpath: str, mut m: FileMeta) -> (Jou
     if base_link {
         m.journal_pinned = true
     }
-    registry_add(mut reg, path)
+    let owned = fd_stat(fd)
+    let base = path_lstat(base_path)
+    registry_add(mut reg, path, owner.fd)
     (
         Journal {
             fd: fd,
+            source: realpath,
+            owner_fd: owner.fd,
+            owner_pid: 0,
+            expected_size: if owned.ok then owned.size else -1,
+            base_dev: if base.ok then base.dev else -1,
+            base_ino: if base.ok then base.ino else -1,
+            reason: JERR_OK,
             path: path,
             base_path: base_path,
             dir: dir,
@@ -548,7 +666,8 @@ pub fn journal_record(mut j: Journal, op: int, off: int, b: List[byte], lo: int,
     }
     if op != JOURNAL_INS && op != JOURNAL_DEL {
         j.failed = true
-        util.log_error("invalid crash journal record")
+        j.reason = JERR_DAMAGED
+        util.log_error("invalid crash journal record: {j.source}")
         return false
     }
     let n = hi - lo
@@ -564,9 +683,11 @@ pub fn journal_record(mut j: Journal, op: int, off: int, b: List[byte], lo: int,
     put_u32_le(mut rec, crc32_of(rec, 0, rec.len))
     fs_write_chunk(j.fd, rec) else {
         j.failed = true
-        util.log_error("cannot append crash journal {j.path}")
+        j.reason = JERR_APPEND
+        util.log_error("cannot append crash journal {j.path}: {j.source}")
         return false
     }
+    if j.expected_size >= 0 { j.expected_size += rec.len }
     true
 }
 
@@ -578,7 +699,8 @@ pub fn journal_sync(mut j: Journal) -> bool {
     }
     if !fsync_full(j.fd) {
         j.failed = true
-        util.log_error("cannot sync crash journal {j.path}")
+        j.reason = JERR_SYNC
+        util.log_error("cannot sync crash journal {j.path}: {j.source}")
         return false
     }
     true
@@ -598,6 +720,7 @@ pub fn journal_close(mut reg: JournalSet, mut j: Journal) {
     fs_close(j.fd) else {
         util.log_error("cannot close crash journal {j.path}")
     }
+    owner_done("{j.path}.owner", j.owner_fd)
     j = journal_none()
 }
 
@@ -606,6 +729,28 @@ pub fn journal_close(mut reg: JournalSet, mut j: Journal) {
 /// caller's `FileMeta.journal_pinned` must clear.
 pub fn journal_discard(mut reg: JournalSet, mut j: Journal) -> bool {
     if !j.open {
+        return false
+    }
+    // Closing our own fd is always safe. Removing the named pair is not:
+    // another writer may have replaced a name or appended its own records.
+    let named = path_lstat(j.path)
+    let owned = fd_stat(j.fd)
+    let base = path_lstat(j.base_path)
+    let same_base = if base.ok {
+        base.dev == j.base_dev && base.ino == j.base_ino
+    } else {
+        base.missing && j.base_ino == -1
+    }
+    if j.owner_fd >= 0 && !owner_matches("{j.path}.owner", j.owner_fd) ||
+        !named.ok ||
+        !owned.ok ||
+        !same_base ||
+        named.dev != owned.dev ||
+        named.ino != owned.ino ||
+        named.size != j.expected_size ||
+        owned.size != j.expected_size {
+        util.log_warn("kept changed recovery files for {j.source}: {j.path}")
+        journal_close(mut reg, mut j)
         return false
     }
     registry_remove(mut reg, j.path)
@@ -625,6 +770,7 @@ pub fn journal_discard(mut reg: JournalSet, mut j: Journal) -> bool {
         util.log_error("cannot discard crash journal {j.path}")
     }
     let unpin = j.base_link && base_absent
+    owner_done("{j.path}.owner", j.owner_fd)
     j = journal_none()
     unpin
 }
@@ -679,14 +825,22 @@ fn apply_record(mut ec: EditCtx, op: int, off: int, data: List[byte], at: int, l
 
 // `stale_journal`, `journal.c:902-916`.
 fn stale_journal(path: str, base_path: str, dir: str) -> bool {
+    stale_journal_as(path, base_path, dir).len != 0
+}
+
+// The same, answering the name the journal was kept under, "" on failure.
+fn stale_journal_as(path: str, base_path: str, dir: str) -> str {
     let st = path_lstat(path)
-    if !st.ok ||
-        !preserve_stale_path(base_path, dir, -1, -1, "journal base") ||
-        !preserve_stale_path(path, dir, st.dev, st.ino, "crash journal") {
+    if !st.ok || !preserve_stale_path(base_path, dir, -1, -1, "journal base") {
         util.log_error("cannot preserve stale crash journal {path}")
-        return false
+        return ""
     }
-    true
+    let (ok, kept) = preserve_stale_as(path, dir, st.dev, st.ino, "crash journal")
+    if !ok || kept.len == 0 {
+        util.log_error("cannot preserve stale crash journal {path}")
+        return ""
+    }
+    kept
 }
 
 fn header_none() -> JournalHeader {
@@ -889,6 +1043,10 @@ pub fn journal_probe(reg: JournalSet, path: str, m: FileMeta) -> bool {
     if registry_has(reg, jpath) {
         return false
     }
+    if !path_lstat(jpath).ok { return false }
+    let owner = owner_take(jpath)
+    if owner.busy { return false }
+    defer owner_release(owner)
     let lst = path_lstat(jpath)
     if !lst.ok || lst.kind == KIND_LINK || !private_regular(path_stat(jpath)) {
         return false
@@ -912,6 +1070,10 @@ pub fn journal_discard_path(reg: JournalSet, path: str, m: FileMeta) -> bool {
     if registry_has(reg, jpath) {
         return false
     }
+    if !path_lstat(jpath).ok { return false }
+    let owner = owner_take(jpath)
+    if owner.busy { return false }
+    defer owner_release(owner)
     let lst = path_lstat(jpath)
     if !lst.ok || lst.kind == KIND_LINK {
         return false
@@ -1079,6 +1241,10 @@ fn journal_replay_impl(
 /// Replay the journal for `path` into `tb` (`yew_journal_replay`); `m` is
 /// the loaded file's metadata.
 pub fn journal_replay(reg: JournalSet, path: str, mut tb: TextBuf, mut m: FileMeta) -> bool {
+    let canonical = replay_realpath(path, m)
+    let owner = owner_for(reg, canonical)
+    if owner.busy { return false }
+    defer owner_release(owner)
     var ec = editctx_new(take tb)
     ec.journals = copy reg
     let ok = journal_replay_impl(path, mut ec, mut m, false)
@@ -1086,15 +1252,23 @@ pub fn journal_replay(reg: JournalSet, path: str, mut tb: TextBuf, mut m: FileMe
     ok
 }
 
-/// Replay as one external undo transaction, without journaling the replay
+/// Replay as one external undo transaction and keep ownership through adoption
 /// (`yew_journal_replay_edit`).
 pub fn journal_replay_edit(path: str, mut ec: EditCtx, mut m: FileMeta) -> bool {
-    let had_jrnl = ec.has_jrnl
+    if ec.has_jrnl { return false }
+    let owner = owner_for(ec.journals, path)
+    if owner.busy {
+        let (refused, _) = owner_refused(path, owner)
+        ec.jrnl = refused
+        return false
+    }
     let had_meta = ec.has_meta
-    ec.has_jrnl = false
     ec.has_meta = false
     let ok = journal_replay_impl(path, mut ec, mut m, true)
-    ec.has_jrnl = had_jrnl
     ec.has_meta = had_meta
-    ok
+    if !ok { owner_release(owner); return false }
+    let (j, _) = journal_open_owned(mut ec.journals, path, mut m, false, List[byte](), owner)
+    ec.jrnl = j
+    ec.has_jrnl = ec.jrnl.open
+    true
 }

@@ -186,9 +186,11 @@ class HarnessChain(unittest.TestCase):
 
     def test_the_tool_lists_the_harness_specs_in_order(self):
         self.assertEqual([p.name for p in module.HARNESS_CHAIN],
-                         ['restore-after-reap.json', 'exit-keys.json'])
+                         ['restore-after-reap.json', 'exit-keys.json', 'ctrl-shift-menu.json'])
         later = json.loads(module.HARNESS_CHAIN[1].read_text())
         self.assertEqual(later['applies_after'], 'restore-after-reap.json')
+        last = json.loads(module.HARNESS_CHAIN[2].read_text())
+        self.assertEqual(last['applies_after'], 'exit-keys.json')
         self.assertNotIn('applies_after', json.loads(module.HARNESS_CHAIN[0].read_text()))
 
 class CheckedInSpecs(unittest.TestCase):
@@ -256,7 +258,22 @@ class CheckedInSpecs(unittest.TestCase):
         self.assertIn('(c != exit_keys_ctx || c->pty.pid != exit_keys_pid)', text)
         self.assertNotIn('unsetenv', text)
 
-    def test_the_adapted_harness_differs_inside_ptc_allow_restore_only(self):
+    def test_context_gesture_changes_only_the_two_pinned_reports(self):
+        change = self.load(module.HARNESS_CTRL_MENU_SPEC)['files']['tests/pty/harness.c']
+        old, new = change['old'], change['new']
+        self.assertEqual(new[:len(old)-1], old[:-1])
+        self.assertEqual(new[-1], old[-1])
+        text = '\n'.join(new)
+        self.assertIn('strcmp(c->test->name, "s57_13_ctrl_click_menu") == 0', text)
+        self.assertIn('getenv("YEW_PTY_CTRL_SHIFT_MENU") != NULL', text)
+        self.assertEqual(new[-6:-2], [
+            '        if (strcmp(lit, "\\x1b[<16;11;6M") == 0)',
+            '            lit = "\\x1b[<20;11;6M";',
+            '        else if (strcmp(lit, "\\x1b[<16;11;6m") == 0)',
+            '            lit = "\\x1b[<20;11;6m";',
+        ])
+
+    def test_the_exit_adaptation_differs_inside_ptc_allow_restore_only(self):
         tree = ROOT/'target/oracle/sagitta'
         rev = self.load(module.HARNESS_EXIT_SPEC)['revision']
         name = 'tests/pty/harness.c'
@@ -268,7 +285,7 @@ class CheckedInSpecs(unittest.TestCase):
         files = module.HARNESS_FILES
         first = module.expected_chain([(module.HARNESS_CHAIN[0].name, self.load(module.HARNESS_CHAIN[0]))],
                                       {name: original}, files, 'the oracle harness file')[name]
-        final = module.expected_chain([(p.name, self.load(p)) for p in module.HARNESS_CHAIN],
+        final = module.expected_chain([(p.name, self.load(p)) for p in module.HARNESS_CHAIN[:2]],
                                       {name: original}, files, 'the oracle harness file')[name]
         a, b = first.decode().split('\n'), final.decode().split('\n')
         start = a.index('void ptc_allow_restore(PtyCtx *c)')

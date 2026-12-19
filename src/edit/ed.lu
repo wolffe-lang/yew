@@ -64,6 +64,8 @@ pub struct Buffer {
     id: int,
     ec: text.EditCtx,
     resident: bool,
+    /// The spelling the buffer was opened or saved under, for display;
+    /// `Ed.buf_real` keeps the file it names.
     path: str,
     has_path: bool,
     name: str,
@@ -143,6 +145,11 @@ pub struct Ed {
     handle_regex: List[FlHandleRegex],
     // Buffer.lang (flapi.c:247-254), keyed by stable identity; absent is NULL.
     buf_languages: Map[int, str],
+    /// Per buffer id, the file its name meant when the name was set
+    /// (`path_resolved`): identity and the workspace state read it until
+    /// the file's own realpath is loaded (`buf_resolved`). The port's own;
+    /// C keeps the spelling only.
+    buf_real: Map[int, str],
     flrt: FlRuntime,
     fltxn: FlTxnState,
     fl_model_teardown: bool,
@@ -241,6 +248,7 @@ pub struct Ed {
     // group is ended where it was opened, not on the focused buffer.
     insert_txn_buf: int,
     durability_failed: bool,
+    journal_prompt_id: int,
     paste_active: bool,
     paste: List[byte],
     quit: bool,
@@ -292,6 +300,7 @@ pub struct Ed {
     // it (sagitta 56.5 §1); `ws_dir` is the canonical identity.
     ws_display_dir: str,
     state: WsState,
+    state_close_warning: bool,
     ws_prompt_active: bool,
     model_ready: bool,
     tty_ready: bool,
@@ -445,6 +454,7 @@ pub fn ed_new() -> Ed {
         origins: fl.fl_origin_reg_new(),
         handle_regex: List[FlHandleRegex](),
         buf_languages: Map[int, str](),
+        buf_real: Map[int, str](),
         flrt: fl_runtime_new(),
         fltxn: fl_txn_new(),
         fl_model_teardown: false,
@@ -528,6 +538,7 @@ pub fn ed_new() -> Ed {
         insert_txn: false,
         insert_txn_buf: -1,
         durability_failed: false,
+        journal_prompt_id: 0,
         paste_active: false,
         paste: List[byte](),
         quit: false,
@@ -575,6 +586,7 @@ pub fn ed_new() -> Ed {
         ws_dir: ".",
         ws_display_dir: "",
         state: state_new(),
+        state_close_warning: false,
         ws_prompt_active: false,
         model_ready: false,
         tty_ready: false,
@@ -679,6 +691,9 @@ fn buffer_around(
     if name.len != 0 {
         ed.buf_languages[id] = name
     }
+    if has_path {
+        ed.buf_real[id] = path_resolved(path)
+    }
     ec.syn_logging = true
     Buffer {
         id: id,
@@ -725,7 +740,9 @@ pub fn buf_dirty(b: Buffer) -> bool {
 /// `yew_buf_readonly` (`ed.c:994-1001`): the flag, or a file on disk with
 /// no write bit (`S_IWUSR | S_IWGRP | S_IWOTH`, 0222).
 pub fn buf_readonly(b: Buffer) -> bool {
-    b.flags & BUF_READONLY != 0 || b.ec.meta.exists && b.ec.meta.mode & 146 == 0
+    b.ec.owner_readonly ||
+        b.flags & BUF_READONLY != 0 ||
+        b.ec.meta.exists && b.ec.meta.mode & 146 == 0
 }
 
 /// The scratch "untitled" buffer and its tab and window (`yew_ed_open_
@@ -1202,6 +1219,45 @@ pub fn ed_undo_promote_multi(mut ed: Ed, w: int) {
     edit_give(mut ed, w)
 }
 
+// Only a journal refusal locks the document. Other commands can also return
+// CMD_ERR_IO, and a failed document must not block a different buffer.
+fn journal_notice(mut ed: Ed, b: int) {
+    let why = ed.bufs[b].ec.jrnl.reason
+    if why == text.JERR_OK { return }
+    if why == text.JERR_HELD {
+        journal_held(mut ed, b)
+        return
+    }
+    if why == text.JERR_CHANGED {
+        disk_conflict(mut ed, b)
+        return
+    }
+    ed.durability_failed = true
+    if why == text.JERR_CONFLICT && !ed.headless && ed_doc(ed) == b && !buf_dirty(ed.bufs[b]) {
+        journal_conflict(mut ed, b)
+        return
+    }
+    let reason = text.journal_reason(why)
+    let name = text.path_basename(ed.bufs[b].path)
+    let (short, _) = message_clip(name.bytes(), 9)
+    let display = str_from_utf8(short) else "?"
+    ed_msg(mut ed, MSG_ERROR, "crash journal failed: {reason}: {display}; :journal-retry")
+}
+
+fn journal_restored(mut ed: Ed, b: int) {
+    ed.bufs[b].ec.jrnl.reason = text.JERR_OK
+    ed.bufs[b].ec.recovery_off = false
+    ed.bufs[b].ec.owner_readonly = false
+    ed.bufs[b].ec.kept_baseline = false
+    ed.durability_failed = false
+    for buf in ed.bufs {
+        if buf.ec.jrnl.reason != text.JERR_OK && buf.ec.jrnl.reason != text.JERR_CHANGED {
+            ed.durability_failed = true
+            break
+        }
+    }
+}
+
 /// `yew_ed_finish_edit` (`ed.c:1397-1445`): the overlay's staleness and
 /// the journal's health.
 pub fn ed_finish_edit(mut ed: Ed, w: int) {
@@ -1215,9 +1271,12 @@ pub fn ed_finish_edit(mut ed: Ed, w: int) {
         let fw = ed.win
         overlay_invalidate(mut ed.wins[fw].overlay)
     }
-    if ed.bufs[b].ec.has_jrnl && !text.journal_ok(ed.bufs[b].ec.jrnl) {
-        ed.durability_failed = true
-        ed_msg(mut ed, MSG_ERROR, "crash journal failed; save or q! before continuing")
+    if ed.bufs[b].ec.jrnl.reason != text.JERR_OK { journal_notice(mut ed, b) }
+    if ed.bufs[b].ec.kept_aside.len != 0 {
+        let kept = text.path_basename(ed.bufs[b].ec.kept_aside)
+        ed.bufs[b].ec.kept_aside = ""
+        journal_restored(mut ed, b)
+        ed_msg(mut ed, MSG_WARN, "earlier recovery data kept as {kept}")
     }
 }
 
@@ -1509,6 +1568,11 @@ pub fn ed_file_save_win(mut ed: Ed, w_in: int, force: bool) -> int {
     ed_insert_barrier(mut ed)
     var w = w_in
     var b = ed.wins[w].buf
+    if ed.bufs[b].ec.owner_readonly {
+        ed_msg(mut ed, MSG_ERROR, "read-only; use :journal-retry or write to another file")
+        ed.quit_after_save = false
+        return CMD_ERR_STATE
+    }
     if !ed.bufs[b].has_path {
         ed_msg(mut ed, MSG_ERROR, "no file name; use :w path")
         ed.quit_after_save = false
@@ -1533,7 +1597,14 @@ pub fn ed_file_save_win(mut ed: Ed, w_in: int, force: bool) -> int {
     if !ed_txn_prepare_save(mut ed, doc_id) {
         return CMD_ERR_STATE
     }
-    let path = ed.bufs[b].path
+    // The resolved file, not the spelling: after the working directory
+    // moves, a relative name still writes the file that was loaded or last
+    // saved. C writes doc->path (ed.c:2023, 2033); a deliberate difference.
+    let path = if ed.bufs[b].ec.meta.has_realpath && ed.bufs[b].ec.meta.realpath.len != 0 {
+        ed.bufs[b].ec.meta.realpath
+    } else {
+        path_resolved(ed.bufs[b].path)
+    }
     var result = 0
     edit_take(mut ed, w)
     if force {
@@ -1573,7 +1644,7 @@ pub fn ed_file_save_win(mut ed: Ed, w_in: int, force: bool) -> int {
         ed.quit_after_save = false
         return CMD_ERR_IO
     }
-    ed.durability_failed = false
+    journal_restored(mut ed, b)
     ed.prompt = PROMPT_NONE
     let lines = text.textbuf_line_count(ed.bufs[b].ec.tb)
     if result == text.SAVE_BACKUP_FAILED {
@@ -1600,9 +1671,13 @@ pub fn ed_request_quit(mut ed: Ed, force: bool) -> int {
         return CMD_ERR_STATE
     }
     ed_insert_barrier(mut ed)
-    if !force && ed.durability_failed {
-        ed_msg(mut ed, MSG_ERROR, "crash journal failed; save or q! to discard changes")
-        return CMD_ERR_IO
+    if !force {
+        for i in 0..ed.bufs.len {
+            if ed.bufs[i].ec.jrnl.reason != text.JERR_OK && buf_dirty(ed.bufs[i]) {
+                journal_notice(mut ed, i)
+                return CMD_ERR_IO
+            }
+        }
     }
     let d = ed_doc(ed)
     if !force && d >= 0 && buf_dirty(ed.bufs[d]) {
@@ -1635,11 +1710,19 @@ pub fn ed_prompt_key(mut ed: Ed, key: term.Key) -> bool {
     if ed.ws_prompt_active {
         return ws_prompt_key(mut ed, if key.mods == 0 then code else 0)
     }
+    if ed.prompt == PROMPT_JOURNAL_HELD {
+        if code == term.KEY_ESCAPE || key.mods == 0 { journal_held_answer(mut ed, code) }
+        return true
+    }
     if code == term.KEY_ESCAPE {
         if ed.prompt == PROMPT_RECOVER {
             let d = ed_doc(ed)
             if d >= 0 {
                 ed.bufs[d].recovery_pending = false
+                // "Open as-is" is consent: the first edit that meets this
+                // data sets it aside instead of asking again (the port's
+                // own; C appends to the earlier journal).
+                ed.bufs[d].ec.aside_consent = true
             }
         }
         ed.quit_after_save = false
@@ -1648,6 +1731,13 @@ pub fn ed_prompt_key(mut ed: Ed, key: term.Key) -> bool {
     }
     if key.mods != 0 || code > 127 {
         return true
+    }
+    if ed.prompt == PROMPT_DISK_CHANGE {
+        disk_answer(mut ed, code)
+        return true
+    }
+    if ed.prompt == PROMPT_JOURNAL_EXISTS {
+        if !journal_conflict_answer(mut ed, code) { return true }
     }
     if ed.prompt == PROMPT_RECOVER && code == 114 {
         let w = ed.win
@@ -1658,27 +1748,17 @@ pub fn ed_prompt_key(mut ed: Ed, key: term.Key) -> bool {
         ed.bufs[b].ec.meta = text.filemeta_new()
         let recovered = text.journal_replay_edit(rp, mut ed.bufs[b].ec, mut meta)
         ed.bufs[b].ec.meta = meta
-        var reopened = true
-        if recovered {
-            let (j, _) = text.journal_open(mut ed.bufs[b].ec.journals, rp, mut ed.bufs[b].ec.meta)
-            ed.bufs[b].ec.jrnl = j
-            ed.bufs[b].ec.has_jrnl = ed.bufs[b].ec.jrnl.open
-            reopened = ed.bufs[b].ec.has_jrnl
-        }
+        let reopened = ed.bufs[b].ec.has_jrnl
         edit_give(mut ed, w)
         ed.bufs[b].recovery_pending = false
         ed_finish_edit(mut ed, w)
         ed_prompt(mut ed, PROMPT_NONE)
         ed_damage_document(mut ed)
         ed.layout_dirty = true
-        if recovered && !reopened {
-            ed.durability_failed = true
-            ed_msg(
-                mut ed,
-                MSG_ERROR,
-                "recovered changes, but crash journal could not reopen; save or q!",
-            )
+        if recovered && !reopened || ed.bufs[b].ec.jrnl.reason == text.JERR_HELD {
+            journal_notice(mut ed, b)
         } else if recovered {
+            journal_restored(mut ed, b)
             ed_msg(mut ed, MSG_WARN, "recovered unsaved changes")
         } else {
             ed_msg(mut ed, MSG_ERROR, "could not recover unsaved changes")

@@ -3,18 +3,13 @@
 
     ci/legs-test.py
 
-  L1  the legs by event: a pull request and a trunk push run `oracle` on
-      every host and `port` on every host but macOS; an ordinary pull
-      request omits macos-perf. A trunk push also runs `macos-fuzz`, which a pull request leaves; the
-      Sunday and a full dispatch run every leg and both macOS jobs; an event the
-      planner does not know keeps its prior perf selection; no
-      event is a usage error.
-  L2  what the pull request leaves is exactly the macOS port, and the
-      Sunday runs it; the pull request keeps a macOS leg (the oracle's: its
-      pty goldens caught wolf-lang#794 on macOS); every leg of every event
-      is one of the legs before #21. A pull request leaves `macos-fuzz`
-      and a trunk push, Sunday and a full dispatch run it: the one red only
-      a macOS fuzz family caught (yew#100) came on a trunk push.
+  L1  the legs by event: an ordinary pull request runs the Linux smoke
+      set and the native macOS smoke. A trunk push keeps the full Linux set, the Mac oracle and Mac
+      fuzz and performance jobs. Sunday and a full dispatch run every leg;
+      an unknown event keeps its prior selection; no event is a usage error.
+  L2  the ordinary pull request leaves the macOS port and oracle legs;
+      the Sunday sweep runs both. Each host leg is one of the legs before
+      #21. A trunk push, Sunday and a full dispatch keep macOS fuzz.
   L3  the hosts before #21 (.github/workflows/ci.yml at trunk 9bd219c):
       Sunday's legs are exactly those, so no leg left the full sweep.
   L4  the wiring of .github/workflows/ci.yml: `legs` is the first job and
@@ -44,8 +39,8 @@
       on macOS, and only where the macOS oracle leg runs; the outputs are
       declared; the trunk
       push, the pull request, the Sunday sweep and the dispatch are there; cancel-in-progress
-      is for pull requests only and every other run has a group of its own
-      run id; a red nightly, and only a red nightly, runs
+      is for pull requests only. Trunk shares a group; schedules and
+      dispatches group by run id. A red nightly, and only a red nightly, runs
       ci/nightly-red.sh with issues: write.
   L5  ci/nightly-red.sh against a stand-in `gh`: no open issue opens one,
       labelled, under the one title; an open one gets a comment and no new
@@ -115,13 +110,16 @@ BEFORE = {
     "matrix_oracle": [{"os": U, "ccs": "--cc clang --cc gcc", "port": True}, {"os": M, "ccs": "--cc clang", "port": True},
                       {"os": A, "ccs": "--cc clang --cc gcc", "port": False}],
 }
-# An ordinary pull request leaves macos-fuzz and macos-perf. A trunk
-# push runs both unless it finds them green at its commit (L8).
-BEFORE.update(macos_fuzz=True, macos_perf=True)
-MERGE = {"matrix_port": [BEFORE["matrix_port"][0], BEFORE["matrix_port"][2]], "matrix_oracle": BEFORE["matrix_oracle"],
-         "macos_fuzz": False, "macos_perf": False}
+# The full Linux work stays on pushes and sweeps. The PR smoke uses shard
+# 1 of the original partitions, not a new one-shard partition.
+LINUX_ALL = {"unit_shards": list(range(1, 9)), "checked_shards": list(range(1, 17)), "linux_fuzz": True}
+BEFORE.update(LINUX_ALL, macos_fuzz=True, macos_perf=True, macos_smoke=False)
+MERGE = dict(LINUX_ALL, matrix_port=[BEFORE["matrix_port"][0], BEFORE["matrix_port"][2]],
+             matrix_oracle=BEFORE["matrix_oracle"], macos_fuzz=False, macos_perf=False, macos_smoke=False)
 PUSH = dict(MERGE, macos_fuzz=True, macos_perf=True)
-MOVED = {"matrix_port": [BEFORE["matrix_port"][1]], "matrix_oracle": []}
+SMOKE = dict(MERGE, matrix_oracle=[l for l in MERGE["matrix_oracle"] if l["os"] != M],
+             unit_shards=[1], checked_shards=[1], linux_fuzz=False, macos_smoke=True)
+MOVED = {"matrix_port": [BEFORE["matrix_port"][1]], "matrix_oracle": [BEFORE["matrix_oracle"][1]]}
 
 
 def matrices(m):
@@ -142,10 +140,9 @@ def hosts(m):
 
 
 # --- L1 the legs by event ---------------------------------------------------------
-for ev, want, fz in (("pull_request", MERGE, "no macos-fuzz"), ("push", PUSH, "macos-fuzz")):
+for ev, want in (("pull_request", SMOKE), ("push", PUSH)):
     got = plan(ev)
-    say(got == want, "L1 %s: oracle on every host, port on every host but macOS, macos_perf=%s, %s (%s, macos_fuzz=%s)"
-        % (ev, got.get("macos_perf"), fz, json.dumps(hosts(got)) if "ERROR" not in got else got, got.get("macos_fuzz")))
+    say(got == want, "L1 %s: selected jobs match the profile (%s)" % (ev, got))
 for ev in ("schedule", "workflow_dispatch"):
     got = plan(ev)
     say(got == BEFORE, "L1 %s: both jobs on every host (%s)" % (ev, json.dumps(hosts(got)) if "ERROR" not in got else got))
@@ -157,9 +154,9 @@ say(plan(None) == {"ERROR": 2}, "L1 no event is a usage error")
 pr, night = plan("pull_request"), plan("schedule")
 if "ERROR" not in pr and "ERROR" not in night:
     left = {k: [l for l in v if l not in pr.get(k, [])] for k, v in matrices(night).items()}
-    say(left == MOVED, "L2 what a pull request leaves is exactly the macOS port: %s" % json.dumps({k: hosts({k: v})[k] for k, v in left.items() if v}))
+    say(left == MOVED, "L2 the smoke profile leaves only the macOS hosts: %s" % json.dumps({k: hosts({k: v})[k] for k, v in left.items() if v}))
     say(all(l in night[k] for k, v in matrices(pr).items() for l in v), "L2 every leg a pull request runs, the Sunday sweep runs too")
-    say(any(l["os"] == M for l in pr["matrix_oracle"]), "L2 a pull request keeps a macOS leg: the oracle's (its pty goldens, wolf-lang#794)")
+    say(any(l["os"] == M for l in night["matrix_oracle"]), "L2 the full sweep keeps the macOS oracle leg")
     say(pr.get("macos_perf") is False and night.get("macos_perf") is True, "L2 ordinary pull requests omit advisory macos-perf; the Sunday sweep runs it")
     fz = {e: plan(e).get("macos_fuzz") for e in ("pull_request", "push", "schedule", "workflow_dispatch")}
     say(fz == {"pull_request": False, "push": True, "schedule": True, "workflow_dispatch": True},
@@ -175,7 +172,7 @@ say(night == BEFORE, "L3 the Sunday sweep runs exactly the original full legs: %
 # --- L4 the wiring -----------------------------------------------------------------
 wf = open(WORKFLOW, encoding="utf-8").read()
 JOBS = re.findall(r"^  ([A-Za-z0-9_-]+):\s*$", wf[wf.index("\njobs:\n"):], re.M)
-say(JOBS == ["legs", "port", "unit", "macos-unit", "macos-port-fuzz", "fuzz", "checked-cases", "oracle", "oracle-cmdcomp", "macos-cmdcomp", "macos-fuzz", "macos-perf", "nightly-red"], "L4 the jobs: %s" % " ".join(JOBS))
+say(JOBS == ["legs", "port", "unit", "macos-unit", "macos-port-fuzz", "fuzz", "checked-cases", "oracle", "oracle-cmdcomp", "macos-cmdcomp", "macos-fuzz", "macos-perf", "macos-smoke", "nightly-red"], "L4 the jobs: %s" % " ".join(JOBS))
 blocks = {}
 for j in JOBS:
     m = re.search(r"^  %s:\s*\n(.*?)(?=^  [A-Za-z0-9_-]+:\s*$|\Z)" % re.escape(j), wf, re.M | re.S)
@@ -231,11 +228,12 @@ UNIT_MEASURED_8 = 124.1
 un = blocks["unit"]
 ucap = re.search(r"^    timeout-minutes: (\d+)$", un, re.M)
 say("    needs: legs\n" in un and re.search(r"^    runs-on: ubuntu-24.04$", un, re.M) is not None
-    and "        shard: [1, 2, 3, 4, 5, 6, 7, 8]\n" in un and "run: tools/check-test --shard ${{ matrix.shard }}/8\n" in un
+    and "        shard: ${{ fromJSON(needs.legs.outputs.unit_shards || '[]') }}\n" in un
+    and "run: tools/check-test --shard ${{ matrix.shard }}/8\n" in un
     and "run: tools/check-test --native --shard ${{ matrix.shard }}/8\n" in un
     and "    name: unit (linux x86-64, shard ${{ matrix.shard }}/8)\n" in un
     and ucap is not None and int(ucap.group(1)) >= 1.3 * UNIT_MEASURED_8,
-    "L4 unit needs the legs and runs both unit lanes in eight shards on ubuntu, capped at least 30 % over the longest measured eight-way shard")
+    "L4 unit runs the planned shards from both eight-shard unit lanes, with the measured timeout margin")
 # #110 (yew#49): the macOS unit lanes left the port job for macos-unit, eight
 # round-robin shards on macOS (the partition the Linux unit job uses), run
 # exactly where the port's macOS leg runs, each capped at 180 minutes: at
@@ -282,6 +280,7 @@ say("    needs: legs\n" in pf and re.search(r"^    runs-on: macos-latest$", pf, 
     "L4 macos-port-fuzz needs the legs and runs the port's two macOS fuzz steps, one family each, with their original commands, on macOS where the port's macOS leg runs; the port job runs neither")
 fz = blocks["fuzz"]
 say("    needs: legs\n" in fz and re.search(r"^    runs-on: ubuntu-24.04$", fz, re.M) is not None
+    and "    if: ${{ needs.legs.outputs.linux_fuzz == 'true' }}\n" in fz
     and "        family: [port, port-2, against-c-1, against-c-2, against-c-3, against-c-4, against-c-5]\n" in fz
     and "        if: matrix.family != 'port' && matrix.family != 'port-2'\n        run: tools/oracle --cc gcc --build-only\n" in fz,
     "L4 fuzz needs the legs and runs seven fuzzer families on ubuntu, C's drivers built for five")
@@ -296,10 +295,10 @@ say(len(moved) == 13 and all(n in fuzz_names for n in moved),
     "L4 every step the port and oracle jobs leave on Linux is a fuzz step there (%d moved)" % len(moved))
 cc = blocks["checked-cases"]
 say("    needs: legs\n" in cc and re.search(r"^    runs-on: ubuntu-24.04$", cc, re.M) is not None
-    and "        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]\n" in cc
+    and "        shard: ${{ fromJSON(needs.legs.outputs.checked_shards || '[]') }}\n" in cc
     and not re.search(r"^\s+(os|include):", cc, re.M)
     and "run: python3 -I tools/check-test-cases --shard ${{ matrix.shard }}/16\n" in cc,
-    "L4 checked-cases needs the legs and runs tools/check-test-cases in sixteen shards on ubuntu")
+    "L4 checked-cases runs the planned shards of the sixteen-way partition on ubuntu")
 # #112 (run 42346339007): the LSP unit files' cases spawn C's fake server
 # and SKIP by name without it, which the one-case-at-a-time table reads as
 # exit(0); the job builds it before the table runs.
@@ -323,8 +322,9 @@ say(re.search(r"^  push:\n    branches: \[trunk\]\n", wf, re.M) is not None and 
 say("  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n" in wf, "L4 cancel-in-progress for pull requests only")
 g = re.search(r"^concurrency:\n  group: (.*)$", wf, re.M)
 g = g.group(1).rstrip() if g else ""
-say(g.endswith("|| format('ci-{0}-{1}', github.event_name, github.run_id) }}") and "github.head_ref" in g,
-    "L4 a pull request's runs share its branch's group; every other run has a group of its own run id")
+say(g.endswith("|| format('ci-{0}-{1}', github.event_name, github.run_id) }}") and "github.head_ref" in g
+    and "github.event_name == 'push' && 'ci-push-trunk'" in g,
+    "L4 PRs group by branch, trunk pushes share a group, and schedules and dispatches group by run id")
 n = blocks["nightly-red"]
 say("    needs: [legs, port, unit, macos-unit, macos-port-fuzz, fuzz, checked-cases, oracle, oracle-cmdcomp, macos-cmdcomp, macos-fuzz, macos-perf]\n" in n and "    if: ${{ failure() && github.event_name == 'schedule' }}\n" in n
     and "      issues: write\n" in n and "        run: ci/nightly-red.sh\n" in n and "WORKFLOW: ${{ github.workflow }}" in n,
@@ -389,6 +389,7 @@ SLOWEST = {
     ("macos-fuzz", "against-c-3"): 61,    # fuzz_panes
     ("macos-fuzz", "against-c-4"): 57.6,  # fuzz_groups 56.8 and the C build
     ("macos-perf", "editor"): 32, ("macos-perf", "components"): 7,
+    ("macos-smoke", None): 15.2,  # Native smoke, run 49473049533.
     ("nightly-red", None): 1,
 }
 
@@ -616,8 +617,7 @@ def green(tree=None, step=True, drop=(), swap=None, extra=()):
 
 
 FULL = PUSH
-NO_MAC = {"matrix_port": MERGE["matrix_port"], "matrix_oracle": [l for l in MERGE["matrix_oracle"] if l["os"] != M],
-          "macos_fuzz": False, "macos_perf": False}
+NO_MAC = dict(MERGE, matrix_oracle=SMOKE["matrix_oracle"])
 SEEN = []   # every plan's printed output, for the token check
 
 
@@ -814,7 +814,7 @@ row("the checkout is not the pushed commit: every macOS kind runs", api, FULL, s
 say(api.requests == [], "L8 a checkout that is not the pushed commit asks nothing")
 api.close()
 
-for ev, want in (("pull_request", MERGE), ("schedule", BEFORE), ("workflow_dispatch", BEFORE)):
+for ev, want in (("pull_request", SMOKE), ("schedule", BEFORE), ("workflow_dispatch", BEFORE)):
     api = FakeAPI([wrun(7040)], {7040: green()})
     got, err = push_plan(api, event=ev)
     say(got == want and api.requests == [] and not VERDICT.search(err),

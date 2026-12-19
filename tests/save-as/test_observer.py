@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Verdict controls only; fixtures are synthetic states, not native-run claims."""
-import copy,json,sys,unittest
+import copy,json,re,sys,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
 sys.dont_write_bytecode=True
@@ -45,6 +45,155 @@ class Tests(unittest.TestCase):
             def alive(self):return True
         with patch.object(observe.time,'monotonic',side_effect=[0,0,20]):
             with self.assertRaisesRegex(AssertionError,'deadline'):observe.wait_fixture(Session(),VT(),lambda label:None)
+    def test_a_late_answer_is_waited_for(self):
+        # A read-only answer is written to disk with a sync, which a busy disk can hold for
+        # seconds; a fixed short wait read such an answer as a broken query API.
+        class Session:
+            sent=b'';pumps=0
+            def send(self,data):self.sent+=data
+            def pump(self,seconds):
+                self.pumps+=1
+                if self.pumps==40:answer.write_text('late')
+            def alive(self):return True
+        with tempfile.TemporaryDirectory() as d:
+            answer=Path(d)/'dump.path';s=Session();labels=[]
+            self.assertTrue(observe.wait_answer(s,labels.append,'x-read-path',b'\x1b[1;5Q',answer))
+            self.assertEqual(s.sent,b'\x1b[1;5Q');self.assertEqual(s.pumps,41);self.assertEqual(labels,['x-read-path'])
+    def test_an_answer_that_never_comes_is_bounded(self):
+        class Session:
+            def send(self,data):pass
+            def pump(self,seconds):pass
+            def alive(self):return True
+        with tempfile.TemporaryDirectory() as d:
+            with patch.object(observe.time,'monotonic',side_effect=[0,1,observe.ANSWER_BOUND+1]):
+                self.assertFalse(observe.wait_answer(Session(),lambda label:None,'x-read-text',b'k',Path(d)/'dump.bin'))
+    def test_an_editor_that_exits_before_answering_is_not_waited_for(self):
+        class Session:
+            def send(self,data):pass
+            def pump(self,seconds):raise AssertionError('pumped a dead editor')
+            def alive(self):return False
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaisesRegex(AssertionError,'exited before answering'):
+                observe.wait_answer(Session(),lambda label:None,'x-read-text',b'k',Path(d)/'dump.bin')
+    def prompt(self,draws):
+        """A VT and a session whose prompt closes on the Escape numbered in `draws`; each Escape is
+        drawn only after `delay` pumps (a synced write holding the editor)."""
+        class VT:
+            mode=':'
+            def rows(self):return ['']*23+[' L ' if self.mode=='L' else ':w copy.txt']
+        vt=VT()
+        class Session:
+            raw=bytearray();escapes=0;pumps=0;delay=0;due=None
+            def send(self,data):
+                assert data==b'\x1b';self.escapes+=1;self.due=self.pumps+self.delay
+            def pump(self,seconds):
+                self.pumps+=1
+                if self.due is not None and self.pumps>=self.due:
+                    self.due=None;self.raw+=b'drawn'
+                    if self.escapes==draws:vt.mode='L'
+            def alive(self):return True
+        return vt,Session()
+    def test_a_slow_escape_is_waited_for_before_another_is_sent(self):
+        vt,s=self.prompt(1);s.delay=40;labels=[]
+        observe.leave_prompt(s,vt,labels.append,'after-first',b'\x1b')
+        self.assertEqual(s.escapes,1);self.assertEqual(vt.mode,'L');self.assertEqual(labels,['after-first-escape-1'])
+    def test_a_prompt_that_needs_two_escapes_gets_two(self):
+        vt,s=self.prompt(2);s.delay=1
+        observe.leave_prompt(s,vt,lambda label:None,'after-first',b'\x1b')
+        self.assertEqual(s.escapes,2);self.assertEqual(vt.mode,'L');self.assertLess(s.pumps,20)
+    def test_a_prompt_that_never_closes_fails_at_the_bound(self):
+        vt,s=self.prompt(1);s.delay=10**9
+        with patch.object(observe,'ANSWER_BOUND',0.05):
+            with self.assertRaisesRegex(AssertionError,'did not return to L'):
+                observe.leave_prompt(s,vt,lambda label:None,'after-first',b'\x1b')
+        self.assertEqual(s.escapes,3)
+    def command_session(self,enter_after,exits=False):
+        """A session whose prompt draws at once and whose command line, sent with its Enter in one
+        write as a user's typeahead is, is drawn only after `enter_after` pumps (a write held in
+        its syncs); `done` is set when it draws."""
+        class VT:
+            row=''
+            def rows(self):return ['']*23+[self.row]
+        vt=VT()
+        class Session:
+            raw=bytearray();pumps=0;pending=[];done=False;dead=False
+            def send(self,data):
+                self.pending.append((data,self.pumps+(enter_after if data.endswith(b'\r') else 1)))
+            def pump(self,seconds):
+                self.pumps+=1
+                for item in list(self.pending):
+                    data,due=item
+                    if self.pumps<due:continue
+                    self.pending.remove(item)
+                    if data==b':':self.raw+=b'\x1b[24;1H:';vt.row=':'
+                    elif data.endswith(b'\r'):
+                        if exits:self.dead=True
+                        else:self.raw+=b'drawn';self.done=True;vt.row=' L  fixture.txt'
+            def alive(self):return not self.dead
+        return vt,Session()
+    def test_a_command_is_awaited_until_the_editor_draws_after_enter(self):
+        vt,s=self.command_session(40)
+        self.assertTrue(observe.run_command(s,vt,lambda label:None,'after-first-write','w copy.txt',re.compile(rb'\x1b\[24;1H:'),b'\x1b'))
+        self.assertTrue(s.done)
+    def test_a_command_that_ends_the_editor_is_not_waited_out(self):
+        vt,s=self.command_session(1,exits=True)
+        self.assertTrue(observe.run_command(s,vt,lambda label:None,'after-first-write','w copy.txt',re.compile(rb'\x1b\[24;1H:'),b'\x1b'))
+        self.assertFalse(s.alive());self.assertLess(s.pumps,20)
+    def test_a_command_prompt_that_never_opens_is_not_delivered(self):
+        class VT:
+            def rows(self):return ['']*24
+        class Session:
+            raw=bytearray()
+            def send(self,data):pass
+            def pump(self,seconds):pass
+            def alive(self):return True
+        with patch.object(observe,'ANSWER_BOUND',0.05):
+            self.assertFalse(observe.run_command(Session(),VT(),lambda label:None,'x','w',re.compile(rb'\x1b\[24;1H:'),b'\x1b'))
+    def quit_session(self,exits_at):
+        """A session on a fake clock that exits `exits_at` seconds after the quit key."""
+        clock=[0.0]
+        class Session:
+            fd=-1;status=None;raw=bytearray()
+            def send(self,data):pass
+            def pump(self,seconds):
+                clock[0]+=seconds
+                if exits_at is not None and clock[0]>=exits_at:self.status=0
+            def alive(self):return self.status is None
+        def now():clock[0]+=0.001;return clock[0]
+        def sleep(t):clock[0]+=t
+        return clock,Session(),now,sleep
+    def test_a_slow_quit_is_waited_for(self):
+        clock,s,now,sleep=self.quit_session(5)
+        with patch.object(observe.time,'monotonic',side_effect=now),patch.object(observe.time,'sleep',side_effect=sleep):
+            r=observe.direct_quit(s,lambda label:None)
+        self.assertTrue(r['clean'],r);self.assertTrue(r['exit_before_hangup'])
+    def test_a_quit_that_never_ends_is_unclean_after_the_bound(self):
+        clock,s,now,sleep=self.quit_session(None)
+        with patch.object(observe.time,'monotonic',side_effect=now),patch.object(observe.time,'sleep',side_effect=sleep):
+            r=observe.direct_quit(s,lambda label:None)
+        self.assertFalse(r['clean']);self.assertFalse(r['exit_before_hangup']);self.assertGreaterEqual(clock[0],observe.ANSWER_BOUND)
+    def screen_session(self,shows_after):
+        """A session whose screen shows 'other.txt' only `shows_after` pumps after its key."""
+        class VT:
+            row=''
+            def rows(self):return ['']*23+[self.row]
+        vt=VT()
+        class Session:
+            raw=bytearray();pumps=0;due=None;keys=[]
+            def send(self,data):self.keys.append(data);self.due=self.pumps+shows_after
+            def pump(self,seconds):
+                self.pumps+=1
+                if self.due is not None and self.pumps>=self.due:self.raw+=b'drawn';vt.row=' L  other.txt'
+            def alive(self):return True
+        return vt,Session()
+    def test_a_slow_screen_after_a_key_is_waited_for(self):
+        vt,s=self.screen_session(40)
+        self.assertTrue(observe.key_until(s,vt,lambda label:None,'open-other',b'\x1b[1;5S',lambda rows:'other.txt' in rows[23]))
+        self.assertEqual(s.keys,[b'\x1b[1;5S'])
+    def test_a_screen_that_never_comes_fails_at_the_bound(self):
+        vt,s=self.screen_session(10**9)
+        with patch.object(observe,'ANSWER_BOUND',0.05):
+            self.assertFalse(observe.key_until(s,vt,lambda label:None,'open-other',b'\x1b[1;5S',lambda rows:'other.txt' in rows[23]))
     def test_all_nine_intents(self):
         for c in MANIFEST:self.assertEqual(verdict(c['name'])['kind'],'pass',c['name'])
     def test_complete_copy_but_dead_editor_is_red(self):

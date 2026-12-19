@@ -20,6 +20,8 @@ WORKLOAD = {
     # Frozen before changing selection. Step names, comments and warning-only
     # echo lines are not work; commands and step conditions remain covered.
     # The port's two macOS fuzz steps moved unchanged to macos-port-fuzz.
+    # The two perf_cmdcomp jobs fetch C yew's tree through fetch_git, which
+    # tries a transport failure again; the fetch is otherwise the same.
     'port': 'f583e601b53d03f3e3afd7b07ae0ce6eb765faf89a45f5df71ea4b61e7976c00',
     'unit': '64f495041bda714e834fcc4a52dc6e80af091a30ba733903dbb9cbe0382782b0',
     'macos-unit': 'bdb302d2a0be4f1bf3413df1f2fc80d14940747804c667dbc137cb6532279bea',
@@ -27,8 +29,8 @@ WORKLOAD = {
     'fuzz': '884b806da8f1e9ef55773472d01bd4030152bd78d379f91f8d2ab7ab08bc4012',
     'checked-cases': 'f3adadf01e5968ba3cae30d5112d1a655836d43306b16b92a4630004b079cb5f',
     'oracle': 'b98addf3ea1da539def5714fa1c8a3f9d2b04ffca6b3cb2ab17281bcc663ac87',
-    'oracle-cmdcomp': '427dcf4700b6a12fe37924043a0549a182b743ddda1201f8078b0d1dc0a30e69',
-    'macos-cmdcomp': '9db437a10fb8faeee33a7cc353bca054f82d514fe797005b77d59da4075979fe',
+    'oracle-cmdcomp': '0a16f9db4cb3d18827ad0d1899dc9aacc06646dd0033a3d14024074b7e7cd769',
+    'macos-cmdcomp': '5b186bd7115b77e0e064d12499f1cdb354d032d9f061550665c819faf844761b',
     'macos-fuzz': 'c1ff06d2382ffadf309a91ac81bb4cd6697f26cd3febf44312522a3fcaf68c26',
     'macos-perf': '116ded90edf06e20869128531e8d9a76e863c6953fb125f6dfcf1e1d0aeeed4e',
 }
@@ -100,6 +102,30 @@ def validate(text):
     ordinary_r, ordinary = plan("pull_request")
     labelled_r, labelled = plan("pull_request", labels="unrelated,full-matrix")
     near_r, near = plan("pull_request", labels="not-full-matrix,full-matrix-extra")
+    _, pushed = plan("push")
+    lg = block(text, "legs")
+    checks["pr-smoke-keeps-linux-gates"] = bool(linux_only(ordinary) and near == ordinary
+        and "fromJSON(needs.legs.outputs.matrix_port" in block(text, "port")
+        and "fromJSON(needs.legs.outputs.matrix_oracle" in block(text, "oracle")
+        and "contains(needs.legs.outputs.matrix_oracle, 'ubuntu-24.04')" in block(text, "oracle-cmdcomp")
+        and "tools/run-perf-cmdcomp --build-only" in block(text, "oracle-cmdcomp"))
+    checks["pr-smoke-one-unit-one-checked-no-fuzz"] = bool(ordinary
+        and ordinary.get("unit_shards") == [1] and ordinary.get("checked_shards") == [1]
+        and ordinary.get("linux_fuzz") is False)
+    checks["pr-smoke-wired-to-job-selection"] = (
+        all(f"      {key}: ${{{{ steps.legs.outputs.{key} }}}}" in lg
+            for key in ("unit_shards", "checked_shards", "linux_fuzz"))
+        and "shard: ${{ fromJSON(needs.legs.outputs.unit_shards || '[]') }}" in block(text, "unit")
+        and "shard: ${{ fromJSON(needs.legs.outputs.checked_shards || '[]') }}" in block(text, "checked-cases")
+        and "    if: ${{ needs.legs.outputs.linux_fuzz == 'true' }}" in block(text, "fuzz"))
+    checks["full-linux-fanout-on-label-trunk-schedule-and-dispatch"] = all(
+        d and d.get("unit_shards") == list(range(1, 9)) and d.get("checked_shards") == list(range(1, 17))
+        and d.get("linux_fuzz") is True for d in (labelled, pushed, nightly, weekly, default, dispatched, preview))
+    checks["trunk-coalesces-pending-without-cancelling-running"] = (
+        "  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.head_ref) || "
+        "github.event_name == 'push' && 'ci-push-trunk' || format('ci-{0}-{1}', github.event_name, github.run_id) }}\n" in text
+        and "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n" in text
+        and "  push:\n    branches: [trunk]\n" in text)
     checks["nightly-plan-no-hosted-macos"] = linux_only(nightly)
     crons = re.findall(r'^\s+- cron: [\'"]([^\'"]+)[\'"]\s*$', text, re.M)
     checks["weekly-full-restores-macos"] = crons == [WEEKDAY, SUNDAY] and full(weekly)
@@ -107,11 +133,8 @@ def validate(text):
     checks["nightly-dispatch-profiles"] = (full(default) and full(dispatched)
                                            and linux_only(preview) and preview == nightly
                                            and dispatched == weekly)
-    checks["nightly-ordinary-pr-hard-builds"] = bool(ordinary and near == ordinary
-        and [x.get("os") for x in ordinary["matrix_port"]]
-        == ["ubuntu-24.04", "ubuntu-24.04-arm"]
-        and any(x.get("os") == MAC for x in ordinary["matrix_oracle"])
-        and ordinary.get("macos_fuzz") is False and ordinary.get("macos_perf") is False
+    checks["nightly-full-pr-hard-macos-builds"] = bool(labelled and weekly and labelled["matrix_oracle"] == weekly["matrix_oracle"]
+        and any(x.get("os") == MAC for x in labelled["matrix_oracle"])
         and "tools/run-perf-cmdcomp --build-only" in block(text, "macos-cmdcomp"))
     checks["nightly-invalid-profile-refused"] = all(plan("workflow_dispatch", profile=x)[0].returncode == 2
                                                    for x in ("FULL", "typo", "full,nightly"))
@@ -122,11 +145,14 @@ def validate(text):
     wanted = ((nightly_r, "schedule", "nightly", "false", "none"),
               (weekly_r, "schedule", "full", "false", "all"),
               (labelled_r, "pull_request", "full", "true", "all"),
+              (ordinary_r, "pull_request", "smoke", "false", "smoke"),
               (default_r, "workflow_dispatch", "full", "false", "all"),
               (preview_r, "workflow_dispatch", "nightly", "false", "none"))
     checks["nightly-profile-summary"] = all(
         f"PLAN event={event} profile={profile} label_full_matrix={label} macos={mac}" in r.stderr
         for r, event, profile, label, mac in wanted)
+    checks["pr-smoke-summary-names-actual-shards"] = (
+        "unit_shards=1 checked_shards=1 fuzz_families=0 " in ordinary_r.stderr)
     checks["nightly-linux-workload-preserved"] = bool(WORKLOAD) and all(
         workload_digest(text, key) == digest for key, digest in WORKLOAD.items())
     alert = block(text, "nightly-red")
@@ -139,7 +165,6 @@ def validate(text):
     checks["nightly-noncancelling"] = (
         "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n" in text
         and "format('ci-{0}-{1}', github.event_name, github.run_id)" in text)
-    lg = block(text, "legs")
     checks["nightly-selector-wiring"] = (
         "SCHEDULE: ${{ github.event.schedule }}" in lg
         and "PROFILE: ${{ inputs.profile }}" in lg
@@ -160,8 +185,6 @@ def validate(text):
         and "needs.legs.outputs.macos_fuzz == 'true'" in block(text, "macos-fuzz")
         and "family: [editor, components]" in block(text, "macos-perf")
         and "needs.legs.outputs.macos_perf == 'true'" in block(text, "macos-perf")
-        and "shard: [1, 2, 3, 4, 5, 6, 7, 8]" in block(text, "unit")
-        and "shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]" in block(text, "checked-cases")
         and "family: [port, port-2, against-c-1, against-c-2, against-c-3, against-c-4, against-c-5]" in block(text, "fuzz"))
     return checks
 

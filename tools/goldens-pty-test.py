@@ -38,6 +38,33 @@ class Divergences(unittest.TestCase):
         self.row = "ruled\truling #135\ttests/divergences/ruled.golden\t" + hashlib.sha256(self.cgold.read_bytes()).hexdigest() + "\n"
         self.listing.write_text(self.row)
 
+    def test_ctrl_shift_modifier_is_scoped_to_its_original_golden(self):
+        case = harness.CTRL_MENU_CASE
+        with (self.tree / "tests/pty/registry.c").open("a") as registry:
+            registry.write(f" C({case}, x)\n C({case}_control, x)\n")
+        path = self.tree / f"tests/pty/goldens/{case}.golden"
+        path.write_text("unchanged C frame\n")
+        ck = hashlib.sha256(path.read_bytes()).hexdigest()
+        calls = []
+
+        def run(cmd, cwd, env):
+            calls.append((cwd, env.copy()))
+            return type("Result", (), {"returncode": 0})()
+
+        with patch.object(harness, 'CTRL_MENU_SHA256', ck), patch.dict(os.environ, YEW_PTY_CTRL_SHIFT_MENU='stale'), patch.object(harness.subprocess, 'run', side_effect=run), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(harness.run(self.tree, 'port', 'demo', '', set(), self.listing), 0)
+            path.write_text("unapproved frame\n")
+            with self.assertRaisesRegex(ValueError, f"C golden changed for {case}"):
+                harness.run(self.tree, 'port', 'demo', case, set(), self.listing)
+        adapted = [(cwd, env) for cwd, env in calls if 'YEW_PTY_CTRL_SHIFT_MENU' in env]
+        self.assertEqual(len(adapted), 1)
+        cwd, env = adapted[0]
+        self.assertEqual(cwd, self.tree)
+        self.assertEqual(env['YEW_PTY_FILTER'], case)
+        self.assertEqual(env['YEW_PTY_EXCLUDE'], case+'_control')
+        self.assertEqual(env['YEW_PTY_CTRL_SHIFT_MENU'], '1')
+        self.assertIn(case, calls[0][1]['YEW_PTY_EXCLUDE'])
+
     def test_routing_is_named_and_oracle_unchanged(self):
         calls = []
         def run(cmd, cwd, env):
@@ -148,6 +175,62 @@ class Divergences(unittest.TestCase):
     def test_unlisted_failure_stays_red(self):
         with patch.object(harness.subprocess, "run", return_value=type("Result", (), {"returncode": 1})()):
             self.assertEqual(harness.run(self.tree, "port", "demo", "plain", set(), self.listing), 1)
+
+    def named_apart(self):
+        """List `s18_menu`, whose C golden is `menu.golden`: a C case names its
+        snapshot when it takes it, often apart from its own name
+        (`s18_cmdline_completion_menu` takes `cmdline_completion_menu`). The
+        port snapshot carries the C golden's file name."""
+        (self.tree / "tests/pty/registry.c").write_text(" C(plain, x)\n C(ruled, y)\n C(s18_menu, z)\n")
+        gold = self.tree / "tests/pty/goldens/menu.golden"
+        gold.write_text("C menu\n")
+        snap = self.root / "tests/divergences/menu.golden"
+        snap.write_text("port menu\n")
+        self.reason = "approved: Show the menu this editor draws."
+        self.menu_row = ("s18_menu\t" + self.reason + "\ttests/divergences/menu.golden\t"
+                         + hashlib.sha256(gold.read_bytes()).hexdigest() + "\n")
+        self.listing.write_text(self.menu_row)
+        return gold, snap
+
+    def test_a_case_whose_golden_is_named_apart_compares_with_its_port_snapshot(self):
+        gold, snap = self.named_apart()
+        _, rows = harness.entries(self.tree, self.listing)
+        self.assertEqual(rows["s18_menu"], (self.reason, snap))
+        seen = []
+        def run(cmd, cwd, env):
+            seen.append((cwd, dict(env), (cwd / "tests/pty/goldens/menu.golden").read_text()))
+            return type("Result", (), {"returncode": 0})()
+        output = io.StringIO()
+        with patch.object(harness.subprocess, "run", side_effect=run), contextlib.redirect_stdout(output):
+            self.assertEqual(harness.run(self.tree, "port", "demo", "", set(), self.listing), 0)
+        plain = [s for s in seen if s[1].get("YEW_PTY_FILTER") == ""]
+        listed = [s for s in seen if s[1].get("YEW_PTY_FILTER") == "s18_menu"]
+        self.assertEqual(len(plain), 1)
+        self.assertEqual(plain[0][0], self.tree)
+        self.assertEqual(plain[0][2], "C menu\n")
+        self.assertIn("s18_menu", plain[0][1]["YEW_PTY_EXCLUDE"].split(","))
+        self.assertEqual(len(listed), 1)
+        self.assertNotEqual(listed[0][0], self.tree)
+        self.assertEqual(listed[0][2], "port menu\n")
+        self.assertIn("DIVERGES (" + self.reason + ") s18_menu", output.getvalue())
+        self.assertEqual(gold.read_text(), "C menu\n")
+
+    def test_a_changed_c_golden_named_apart_is_fatal(self):
+        gold, _ = self.named_apart()
+        gold.write_text("new C menu\n")
+        with self.assertRaisesRegex(ValueError, "C golden changed for s18_menu"):
+            harness.entries(self.tree, self.listing)
+
+    def test_two_port_snapshots_for_one_c_golden_are_refused(self):
+        gold, _ = self.named_apart()
+        (self.tree / "tests/pty/registry.c").write_text(" C(plain, x)\n C(s18_menu, z)\n C(s18_menu_again, z)\n")
+        other = self.root / "tests/divergences/again/menu.golden"
+        other.parent.mkdir()
+        other.write_text("another port menu\n")
+        self.listing.write_text(self.menu_row + self.menu_row.replace("s18_menu\t", "s18_menu_again\t", 1)
+                                .replace("tests/divergences/menu.golden", "tests/divergences/again/menu.golden"))
+        with self.assertRaisesRegex(ValueError, "two port snapshots for the C golden menu"):
+            harness.entries(self.tree, self.listing)
 
 
 class ExitDivergences(unittest.TestCase):

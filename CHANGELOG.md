@@ -5,6 +5,19 @@ The format follows Keep a Changelog; the port has no release yet.
 
 ## Unreleased
 
+### A pinned tree's fetch is tried again after a transport failure (2026-12-19)
+
+- CI: a `git fetch` of a pinned tree stalled 300 seconds on "SSL connection
+  timeout" and failed a job twice in one day (jobs 155512450112 and
+  155610509812): once for C yew's tree in `tools/build-fakeclip`, once for
+  the std tree in `tools/fetch-toolchain`. Those fetches, and the same ones
+  in `tools/build-fakelsp`, `tools/oracle` and the two perf_cmdcomp jobs, now
+  go through `fetch_git` in `tools/lib-fetch.sh`. As the archive downloads
+  already were, a fetch that could not reach the server or got a 5xx, 408
+  or 429 is tried again after 10 seconds and then 30; a commit the server
+  does not hold, or another 4xx, is refused at once. Each caller still
+  checks the fetched commit against its pin.
+
 ### The macOS port leg's two fuzz steps run in a job of their own (2026-12-18)
 
 - CI: the port job's macOS leg was cut at its 286-minute limit four times
@@ -17,6 +30,32 @@ The format follows Keep a Changelog; the port has no release yet.
   their commands unchanged, wherever the macOS leg runs. The leg's limit is
   125 minutes (its slowest without them was 92.7) and the families' are 180
   and 95, each at least 30 % over the slowest measured time.
+
+### Buffers keep the names they were given, and "open as-is" sets earlier recovery data aside (2026-12-17)
+
+- A buffer keeps the name it was opened or saved under. `:w` no longer
+  renames it to the file's full path, and Save As names it as the new name
+  was typed, as the C editor does. A missing file opened as `new` keeps
+  that tab and buffer name. Whether two names are one file is still decided
+  by the file itself (its device and inode, or its resolved name while it
+  does not exist), so `./new` and the full path find the same buffer.
+- Saving writes the file the buffer was loaded from or last saved to, even
+  after the working directory changes. The C editor writes the name again,
+  which can reach a different file after a directory change; this is a
+  deliberate difference.
+- The workspace state records each file's full resolved path, not the name
+  shown. The C editor records the name, so a buffer saved under a relative
+  name would be restored relative to wherever the editor starts next; this
+  is a deliberate difference.
+- Answering the recovery question at open with Escape ("open as-is") now
+  counts as consent. The first edit keeps the earlier recovery data under
+  another name, shows that name, logs a warning and goes through, instead of
+  asking a second time. The C editor appends the edit to the earlier
+  journal, which can mix two sessions' records; this is a deliberate
+  difference. Where journal locks are unavailable, yew cannot tell an ended
+  session from a live one, so the first edit still asks. Data that appears
+  after the file was opened still offers recover, set aside or edit without
+  recovery.
 
 ### Several carets move together, and Escape keeps one before it leaves (2026-12-10)
 

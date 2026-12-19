@@ -130,6 +130,8 @@ tools/oracle --unit              # C yew at the pin, gcc and clang, its unit sui
 tools/goldens --yew target/release/yew
 tools/check-fletch-goldens target/release/yew   # Fletch: 39 units, stressed and twice
 python3 -I tools/editing-row target/native/yew # byte-exact editing regressions through a PTY
+python3 -I tests/journal/terminal.py . target/native/yew target/journal-fresh fixed
+                                 # PTY checks in a new directory, including crash recovery
 python3 -I tools/terminal-ui-row --self-test
 python3 -I tools/terminal-ui-row --binary target/native/yew --out target/ui-fresh --term xterm-ghostty
                                  # source-free install, syntax cells, menu hover/click and strip motion
@@ -147,20 +149,22 @@ Builds and tests run on linux x86-64 and macOS arm64; on linux aarch64
 wolf builds no tier at the pin (wolf-lang#614) and CI asserts the refusal
 by name, as pelt does. The oracle builds everywhere.
 
-CI runs all Linux checks on every event. Scheduled runs at 09:37 UTC are
-Linux-only Monday through Saturday; Sunday's scheduled sweep also runs the
-full macOS port, eight unit shards, four fuzz families and advisory
-measurements. The schedule expression, not its possibly delayed delivery
-time, chooses the profile. Both scheduled profiles report failures through
-the nightly issue path; scheduled and manual runs are never auto-cancelled.
+An ordinary pull request runs both Linux ports and oracles, the Linux
+command-completion build and test, and shard 1 of the unit and checked-case
+suites. One macOS smoke also builds the native editor and demo and runs four
+sampled oracle campaigns. This smoke result is not the full gate. The
+`full-matrix` label runs all Linux shards and fuzz families and the full
+macOS matrix instead of the Mac smoke.
 
-An ordinary pull request retains the macOS oracle/release and hard
-command-completion harness builds. The `full-matrix` label restores every
-macOS leg, including port, units and fuzz. Manual `ci` dispatch defaults to
-`profile=full`; `profile=nightly` rehearses Linux-only selection at the
-chosen ref. The `legs` log and summary name the actual profile and selected
-macOS work. Rehearsal results are not evidence that absent macOS jobs ran.
-Trunk pushes retain their conservative same-tree evidence checks.
+Trunk pushes keep the full Linux set and the existing same-tree checks for
+macOS jobs. A running trunk push finishes; only the newest pending push is
+kept. Scheduled runs at 09:37 UTC run the full Linux set Monday through
+Saturday; Sunday also runs the full macOS matrix. The schedule expression,
+not delivery time, selects the profile. Either scheduled profile reports
+failures through the nightly issue path. Scheduled and manual runs are never
+superseded. Manual `ci` dispatch defaults to `profile=full`;
+`profile=nightly` rehearses the weekday Linux sweep. The `legs` log and
+summary name the selected profile and workload.
 
 CI reports the largest explicit wolf build's peak RSS, its native-tier
 maximum, the runner's total memory and the remaining nominal margin in each
@@ -193,6 +197,45 @@ The check uses file identity, size, and modification time. For files up to
 1 MiB it also compares the saved bytes when those fields match, so an
 in-place rewrite on a filesystem with coarse timestamps is still detected.
 Larger files rely on metadata alone.
+
+Entering Insert also checks the file’s identity, size and modification time.
+If the file changed, yew reloads a clean buffer and asks before replacing
+unsaved edits. If it changed between entering Insert and your first edit,
+yew asks whether to reload or keep the buffer. Press `r` to reload or `k`
+to keep your version. Type the refused key again after you choose. Keeping
+your version does not overwrite the file. Saving still asks first.
+
+## Crash recovery
+
+If yew cannot record an edit, it names the file and the reason. Escape
+clears the notice, not the problem. Fix the cause and run `:journal-retry`
+to resume editing without reloading. Yew checks that the journal recovers
+the text in the buffer before it resumes. You can still save the buffer or
+write it to another name with `:w path`. A failed edit does not prevent
+normal quit when there are no unsaved changes.
+
+If another session’s recovery data appears after opening a file, press `r`
+to recover it, `s` to set it aside, or `e` to edit without crash recovery
+until you save. The log records where yew put the old journal. Choose `e`
+only if you accept that a crash can lose your new edits.
+
+If yew asks about recovery data when you open a file and you press Escape
+to open it as it is, your first edit keeps that data under another name in
+the journal directory. Yew shows the name, logs it, and accepts the edit
+without asking again. Where journal locks are unavailable, the first edit
+asks instead, since yew cannot tell whether that data's session has ended.
+
+If another yew already holds the journal, the first edit asks you to choose
+`r` for read-only or `e` to edit without recovery. Escape chooses read-only.
+After the other editor finishes, use `:journal-retry`. The number in the
+message is a hint about the other process, not proof it is still running.
+Suspending the editor keeps its lock. The system releases the lock on exit
+or a crash, so you can reopen and recover without deleting a lock file.
+
+This protects cooperating versions of yew using the same state directory
+on a filesystem that supports `flock`. Older versions and C yew do not
+share this lock. If locks are unavailable, yew logs a warning once and
+continues with the existing recovery checks. Avoid concurrent edits there.
 
 ## Runtime and completion
 
@@ -334,8 +377,16 @@ caret, and so does Escape (below).
 Injected-byte tests establish application behavior;
 physical terminal forwarding is separate. During a physical byte capture,
 a missing chord is recorded as not received; injected bytes do not establish
-whether a desktop intercepted it. Ctrl-click still opens the existing menu;
-definition navigation is a separate change.
+whether a desktop intercepted it.
+
+**Go to Definition.** Ctrl+left-click on document text jumps to the
+clicked symbol's definition when the language server can find it. `g d`
+in Line mode searches at the caret. Ctrl+Shift+left-click and right-click
+open the context menu, which also offers Go to Definition. Ctrl+left-click
+outside a document still opens the context menu. If a terminal on macOS
+reports a physical Ctrl+click as a right-click, yew opens the context menu;
+use `g d` to jump to the definition. These gestures act on the mouse
+report that reaches yew.
 
 **Several carets move together.** While more than one caret is active, every
 motion moves every caret: the arrows, the word and line motions, Home and
