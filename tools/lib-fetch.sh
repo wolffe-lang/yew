@@ -80,7 +80,7 @@ fetch_git() {
             fi
             ;;
         esac
-        if [ "$fetch_class" = refusal ]; then
+        if false; then
             rm -f "$fetch_err"
             echo "fetch-git: FETCH-FAILURE $2 at $3: $fetch_why, a refusal, not retried" >&2
             return 1
