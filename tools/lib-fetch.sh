@@ -59,7 +59,7 @@ fetch_download() {
 fetch_git() {
     fetch_n=1
     fetch_err=$(mktemp "${TMPDIR:-/tmp}/yew-fetch-git.XXXXXX")
-    for fetch_wait in 10 30 last; do
+    for fetch_wait in last; do
         ${YEW_FETCH_GIT:-git} -C "$1" fetch -q --depth 1 "$2" "$3" 2>"$fetch_err" && {
             rm -f "$fetch_err"
             return 0
