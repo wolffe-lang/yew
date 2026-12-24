@@ -159,6 +159,16 @@ for i in 0..2 { ok = run(i, false) && ok }
         self.assertEqual(C.selection_inventory(source, checked=True), ("test-a", "test-b", "test-a-extra"))
         with self.assertRaises(ValueError):
             C.selection_inventory(source.replace("2 => (0, 1)", "2 => (1, 0)"), checked=True)
+        extra = source.replace('        2 => "test-a-extra",',
+                               '        2 => "test-a-extra",\n        3 => "test-loader",')
+        strict = extra + 'fn strict_extra(i: int) -> bool {\n    match i {\n        3 => loader(),\n        _ => false,\n    }\n}\n'
+        self.assertEqual(C.selection_inventory(strict, checked=False), ("test-a", "test-b"))
+        self.assertEqual(C.selection_inventory(strict, checked=True),
+                         ("test-a", "test-b", "test-a-extra", "test-loader"))
+        with self.assertRaises(ValueError):
+            C.selection_inventory(extra, checked=True)
+        with self.assertRaises(ValueError):
+            C.selection_inventory(strict.replace("3 => loader()", "2 => loader()"), checked=True)
 
     def test_anchor_named_results_and_completion(self):
         inventory = ("i-extend", "i-collapse", "match-case")
