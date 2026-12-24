@@ -112,11 +112,13 @@ def ordinary_outcome(key, rc, output, inventory):
             return "error", []
         if inventory is None:
             return ("pass" if rc == 0 and summary.get("passed", 0) > 0 and summary.get("failed") == 0 else "error"), []
-        tests = [d for d in tests if d.get("file") == SELECTION and d.get("name") == "main"]
+        path = key.split("/", 2)[2]
+        tests = [d for d in tests if d.get("schema") == "wolf-test/0" and
+                 d.get("file") == path and d.get("name") == "main"]
         if len(tests) != 1 or summary.get("failed") != rc or rc not in (0, 1):
             return "error", []
         event = tests[0]
-        if (event.get("status") != ("failed" if rc else "passed") or
+        if (event.get("status") != ("fail" if rc else "pass") or
                 event.get("detail") not in (f"exit({rc})", f"exit({rc}) [native]")):
             return "error", []
         return unit_outcome(key, rc, event.get("stdout", ""), inventory)
