@@ -132,6 +132,34 @@ class ControlTest(unittest.TestCase):
         self.assertEqual(C.ordinary_outcome(smoke, 0, green.replace('"status":"pass"', '"status":"passed"'), ("smoke",)),
                          ("error", []))
 
+    def test_checked_inventory_includes_each_strict_component_exactly_once(self):
+        source = '''fn case_name(i: int) -> str {
+    match i {
+        0 => "test-a",
+        1 => "test-b",
+        2 => "test-a-extra",
+        _ => "",
+    }
+}
+fn subcases(i: int) -> int {
+    match i {
+        0 => 2,
+        _ => 1,
+    }
+}
+fn checked_route(i: int) -> (int, int) {
+    match i {
+        2 => (0, 1),
+        _ => (i, 0),
+    }
+}
+for i in 0..2 { ok = run(i, false) && ok }
+'''
+        self.assertEqual(C.selection_inventory(source, checked=False), ("test-a", "test-b"))
+        self.assertEqual(C.selection_inventory(source, checked=True), ("test-a", "test-b", "test-a-extra"))
+        with self.assertRaises(ValueError):
+            C.selection_inventory(source.replace("2 => (0, 1)", "2 => (1, 0)"), checked=True)
+
     def test_anchor_named_results_and_completion(self):
         inventory = ("i-extend", "i-collapse", "match-case")
         output = "FAIL i-extend: RED\ni-collapse: PASS\nFAIL match-case: RED\n"
