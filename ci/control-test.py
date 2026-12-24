@@ -86,6 +86,39 @@ class ControlTest(unittest.TestCase):
             self.assertIsNone(log.rows["first-test"]["exit"])
             self.assertEqual(log.rows["independent"]["state"], "pass")
 
+    def test_release_distinguishes_a_saved_mismatch_from_a_dead_session(self):
+        key = "linux/release/i-wrap"
+        good = "FAIL i-wrap expected=b'`X`' actual=b'X' session_ok=True error='' artifacts=/evidence\n"
+        end = "editing-row: RED (1 failed)\n"
+        self.assertEqual(C.release_outcome(key, 1, good + end), ("red", [key]))
+        self.assertEqual(C.release_outcome(key, 1, good.replace("True", "False") + end), ("error", []))
+        self.assertEqual(C.release_outcome(key, 1, good), ("error", []))
+        self.assertEqual(C.release_outcome(key, 0, "PASS i-wrap\nediting-row: GREEN (0 failed)\n"),
+                         ("pass", []))
+
+    def test_release_scope_only_adds_two_builds_and_covers_the_editing_gate(self):
+        self.assertEqual(len(C.matrix(False)["include"]), 32)
+        self.assertEqual(len(C.matrix(True)["include"]), 34)
+        base = C.ROOT / "tools/editing-row"
+        listing = subprocess.check_output([sys.executable, "-BI", str(base), "unused", "--list"], text=True)
+        expected = set(listing.splitlines())
+        saved = {row["name"] for row in json.loads((C.ROOT / "tests/save-as/manifest.json").read_text())}
+        expected -= saved | {"book-recording-own-version"}
+        expected |= {"save-as-hosted-matrix", "book-recording-hosted-row",
+                     "theme16-hosted-matrix", "unit-prompt-hosted-matrix"}
+        self.assertEqual(set(C.release_cases()), expected)
+
+    def test_ordinary_run_requires_compiler_status_and_all_named_assertions(self):
+        key = f"linux/wolf-test/{FILE}"
+        docs = [dict(event="test", file=FILE, name="main", status="failed", detail="exit(1) [native]",
+                     stdout="FAIL i-extend: RED\nmatch-case: PASS\n"),
+                dict(event="summary", failed=1, rejected=0, unsupported=0, filtered_out=0, stopped_early=False)]
+        def check():
+            return C.ordinary_outcome(key, 1, "\n".join(map(json.dumps, docs)), ("i-extend", "match-case"))
+        self.assertEqual(check(), ("red", [key + "#i-extend"]))
+        docs[0]["detail"] = "trap(assert)"
+        self.assertEqual(check(), ("error", []))
+
     def test_anchor_named_results_and_completion(self):
         inventory = ("i-extend", "i-collapse", "match-case")
         output = "FAIL i-extend: RED\ni-collapse: PASS\nFAIL match-case: RED\n"
