@@ -2,6 +2,7 @@
 """The diagnostic accepts a complete two-row red, and refuses partial evidence."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -179,6 +180,56 @@ for i in 0..2 { ok = run(i, false) && ok }
                           (1, output + "match-case: PASS\n")]:
             with self.subTest(rc=code, out=out):
                 self.assertEqual(C.unit_outcome(FIRST_KEY, code, out, inventory), ("error", []))
+
+
+class ControlExitTest(unittest.TestCase):
+    """Exercise the same compare command and artifact layout as the workflow."""
+
+    def rehearsal(self, expected, *, actual=True, omit=False):
+        adapter = C.adapter()
+        roster = {job['job']: C.job_plan(job['job'], adapter)
+                  for job in C.matrix(False)['include']}
+        job, needle = min((job, leaf) for job, leaves in roster.items()
+                          for leaf in leaves if '/native/' in leaf)
+        red = needle + '#fixture-assertion'
+        identity = C.identity()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, leaves in roster.items():
+                if omit and name == job:
+                    continue
+                folder = root / f"control-{identity['attempt']}-{name}"
+                folder.mkdir()
+                records = [row(leaf, 'red', 1, red) if actual and name == job and leaf == needle
+                           else row(leaf, 'pass', 0) for leaf in sorted(leaves)]
+                (folder / 'receipt.json').write_text(json.dumps(dict(identity, job=name, rows=records)))
+            env = dict(os.environ, YEW_CONTROL_EXPECTED=json.dumps([red] if expected else []),
+                       YEW_CONTROL_RECORD_STATUS='success')
+            result = subprocess.run([sys.executable, '-BI', 'ci/control.py', 'compare', str(root)],
+                                    cwd=C.ROOT, env=env, capture_output=True, text=True, timeout=30)
+        return result, red
+
+    def test_exact_set_exits_zero(self):
+        result, _ = self.rehearsal(True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('control: EXACT; 32/32 receipts', result.stdout)
+
+    def test_extra_only_exits_nonzero(self):
+        result, red = self.rehearsal(False)
+        self.assertIn('Missing failures (0):', result.stdout)
+        self.assertIn(f'Unexpected failures (1):\n  {red}', result.stdout)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+
+    def test_missing_only_exits_nonzero(self):
+        result, red = self.rehearsal(True, actual=False)
+        self.assertIn(f'Missing failures (1):\n  {red}', result.stdout)
+        self.assertIn('Unexpected failures (0):', result.stdout)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+
+    def test_missing_receipt_exits_nonzero(self):
+        result, _ = self.rehearsal(False, actual=False, omit=True)
+        self.assertIn('ERROR missing receipt:', result.stdout)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":
