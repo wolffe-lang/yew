@@ -108,16 +108,29 @@ class ControlTest(unittest.TestCase):
                      "theme16-hosted-matrix", "unit-prompt-hosted-matrix"}
         self.assertEqual(set(C.release_cases()), expected)
 
-    def test_ordinary_run_requires_compiler_status_and_all_named_assertions(self):
+    def test_ordinary_run_reads_authentic_pinned_records(self):
+        fixtures = Path(__file__).with_name("fixtures")
+        # stdout from the real Linux two-row run (7c228c78, run.log 54–56).
+        red = (fixtures / "wolf-test-0.2.42-selection-red.jsonl").read_text()
+        names = ("i-extend", "i-collapse", "i-touch", "i-type", "i-newline", "i-erase",
+                 "i-wrap", "i-tab", "i-dedent", "i-copy", "i-cut", "i-paste", "i-comment",
+                 "i-delete-lines", "i-move-lines", "match-seed", "match-next", "match-skip",
+                 "match-binding", "match-all", "match-case", "match-isolate", "match-undo", "match-record")
         key = f"linux/wolf-test/{FILE}"
-        docs = [dict(event="test", file=FILE, name="main", status="failed", detail="exit(1) [native]",
-                     stdout="FAIL i-extend: RED\nmatch-case: PASS\n"),
-                dict(event="summary", failed=1, rejected=0, unsupported=0, filtered_out=0, stopped_early=False)]
-        def check():
-            return C.ordinary_outcome(key, 1, "\n".join(map(json.dumps, docs)), ("i-extend", "match-case"))
-        self.assertEqual(check(), ("red", [key + "#i-extend"]))
-        docs[0]["detail"] = "trap(assert)"
-        self.assertEqual(check(), ("error", []))
+        self.assertEqual(C.ordinary_outcome(key, 1, red, names),
+                         ("red", [key + "#i-extend", key + "#match-case"]))
+        self.assertEqual(C.ordinary_outcome(key, 1, red.replace('"status":"fail"', '"status":"failed"'), names),
+                         ("error", []))
+        self.assertEqual(C.ordinary_outcome(key, 1, red.replace('exit(1) [native]', 'trap(assert)'), names),
+                         ("error", []))
+        self.assertEqual(C.ordinary_outcome(key, 1, red, names[:-1]), ("error", []))
+        # A standalone `fn main() { print("smoke: PASS") }`, run with the
+        # same pin and --no-native-fallback. This is not a yew test result.
+        green = (fixtures / "wolf-test-0.2.42-smoke-pass.jsonl").read_text()
+        smoke = "macos/wolf-test/ci/fixtures/control_pass_smoke.lu"
+        self.assertEqual(C.ordinary_outcome(smoke, 0, green, ("smoke",)), ("pass", []))
+        self.assertEqual(C.ordinary_outcome(smoke, 0, green.replace('"status":"pass"', '"status":"passed"'), ("smoke",)),
+                         ("error", []))
 
     def test_anchor_named_results_and_completion(self):
         inventory = ("i-extend", "i-collapse", "match-case")
