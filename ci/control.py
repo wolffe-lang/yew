@@ -475,7 +475,7 @@ def main():
     for error in errors:
         print("ERROR " + error)
     print(f"control: {'RED' if missing or extra or errors else 'EXACT'}; {len(docs)}/{len(plan)} receipts")
-    return int(bool(missing or errors))
+    return int(bool(missing or extra or errors))
 
 
 if __name__ == "__main__":
