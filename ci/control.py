@@ -213,7 +213,12 @@ def selection_inventory(source, *, checked=False):
     routes = [(int(i), int(case), int(part)) for i, case, part in
               re.findall(r"(\d+) => \((\d+), (\d+)\),", route[1])]
     wanted = {(i, k) for i in range(n) for k in range(1, parts.get(i, 1))}
-    if ([i for i, _, _ in routes] != list(range(n, len(names))) or
+    shared_end = n + len(wanted)
+    extra = re.search(r"fn strict_extra\(i: int\) -> bool \{\s*match i \{([^}]*)\}", source)
+    extra_ids = [int(i) for i in re.findall(r"^\s*(\d+) =>", extra[1], re.M)] if extra else []
+    if (shared_end > len(names) or
+            [i for i, _, _ in routes] != list(range(n, shared_end)) or
+            extra_ids != list(range(shared_end, len(names))) or
             len(wanted) != len(routes) or wanted != {(c, k) for _, c, k in routes} or
             any(i >= n or count < 2 for i, count in parts.items())):
         raise ValueError(f"selection subcases do not partition the native assertions: {SELECTION}")
