@@ -191,14 +191,38 @@ def adapter():
     return runpy.run_path(str(ROOT / "tools/check-test-cases"))
 
 
-def selection_names():
-    if not (ROOT / SELECTION).is_file():
-        return None
-    block = re.search(r"let name = match i \{([^}]*)\}", (ROOT / SELECTION).read_text())
+def selection_inventory(source, *, checked=False):
+    split = "fn checked_route(" in source
+    pattern = (r"fn case_name\(i: int\) -> str \{\s*match i \{([^}]*)\}" if split
+               else r"let name = match i \{([^}]*)\}")
+    block = re.search(pattern, source)
     rows = re.findall(r'^\s*(\d+) => "([a-z][a-z0-9-]*)",$', block[1], re.M) if block else []
-    if not rows or [int(n) for n, _ in rows] != list(range(len(rows))):
+    names = tuple(name for _, name in rows)
+    if (not rows or [int(n) for n, _ in rows] != list(range(len(rows))) or
+            len(set(names)) != len(names)):
         raise ValueError(f"invalid named assertion inventory: {SELECTION}")
-    return tuple(name for _, name in rows)
+    if not split:
+        return names
+    native = re.search(r"for i in 0\.\.(\d+) \{ ok = run\(i, false\)", source)
+    counts = re.search(r"fn subcases\(i: int\) -> int \{\s*match i \{([^}]*)\}", source)
+    route = re.search(r"fn checked_route\(i: int\) -> \(int, int\) \{\s*match i \{([^}]*)\}", source)
+    if not native or not counts or not route:
+        raise ValueError(f"invalid selection subcase routing: {SELECTION}")
+    n = int(native[1])
+    parts = dict((int(i), int(count)) for i, count in re.findall(r"(\d+) => (\d+),", counts[1]))
+    routes = [(int(i), int(case), int(part)) for i, case, part in
+              re.findall(r"(\d+) => \((\d+), (\d+)\),", route[1])]
+    wanted = {(i, k) for i in range(n) for k in range(1, parts.get(i, 1))}
+    if ([i for i, _, _ in routes] != list(range(n, len(names))) or
+            len(wanted) != len(routes) or wanted != {(c, k) for _, c, k in routes} or
+            any(i >= n or count < 2 for i, count in parts.items())):
+        raise ValueError(f"selection subcases do not partition the native assertions: {SELECTION}")
+    return names if checked else names[:n]
+
+
+def selection_names(*, checked=False):
+    path = ROOT / SELECTION
+    return selection_inventory(path.read_text(), checked=checked) if path.is_file() else None
 
 
 def checked_items(shard, a):
@@ -280,9 +304,11 @@ def run_checked(log, shard, cc, env, scratch, a):
     log.call("fakelsp", ["tools/build-fakelsp", "--cc", cc])
     wolf = pin(log, env)
     table_ok = checked_table(a)
+    names = selection_names(checked=True)
+    files, allow = a["table"]()
+    if names is not None:
+        table_ok = table_ok and any(path == SELECTION and spec == str(len(names)) for path, _, spec in files)
     log.put("checked-table", "pass" if table_ok else "error", int(not table_ok))
-    names = selection_names()
-    _, allow = a["table"]()
     for path, var, spec, case, past, past_end in checked_items(shard, a):
         key = checked_key((path, var, spec, case, past, past_end))
         needs = ("resolve-toolchain",) + helper_needs(path, ("fakelsp",))
@@ -310,13 +336,14 @@ def run_checked(log, shard, cc, env, scratch, a):
             if recorded and past_end:
                 if verdict == "exit(0)" and not a["CASE_LINE"].search(stdout):
                     state = "pass"
-            elif recorded and path == SELECTION:
+            elif recorded and path == SELECTION and names and case.isdecimal() and int(case) < len(names):
                 name = names[int(case)]
                 reds = named(stdout, (name,))
                 if reds is not None and verdict == f"exit({int(bool(reds))})":
                     state = "red" if reds else "pass"
                     failures = [f"linux/checked/{path}#{r}" for r in reds]
-            elif recorded and verdict == "exit(0)" and (past is None or a["CASE_LINE"].search(stdout)):
+            elif (recorded and path != SELECTION and verdict == "exit(0)" and
+                  (past is None or a["CASE_LINE"].search(stdout))):
                 state = "pass"
         if any(s in stdout for s in ("fakeclip is missing", "fakelsp is missing")):
             state, failures = "error", []
