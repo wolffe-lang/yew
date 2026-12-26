@@ -1,0 +1,161 @@
+//! Completion inside one E-mode string passed to a named shell handler.
+//! The E tokenizer and shell lexer are separate: decode one proven E argument,
+//! query the decoded shell program, then encode the whole argument on insertion.
+
+use text
+
+fn named_shell_command(name: str) -> bool {
+    name == "ed.shell.run" ||
+        name == "ed.shell.run_bg" ||
+        name == "ed.shell.read" ||
+        name == "ed.shell.filter" ||
+        name == "ed.shell.term_run"
+}
+
+// Decode the full token, not just the text before the caret. This retains a
+// suffix inside an E quote, and proves there is no second E argument.
+fn comp_e_argument(mut ed: Ed, point: CmdParsePoint, line: List[byte], cursor: int) -> (
+    bool,
+    List[byte],
+    text.Span,
+) {
+    let empty = text.span(cursor, cursor)
+    if point.token.hi != cursor || point.token.lo > line.len { return (false, List[byte](), empty) }
+    var parser = cp_parser(line, line.len)
+    parser.at = point.name_tok.hi
+    if parser.at < line.len && line[parser.at] == 33 as byte { parser.at += 1 }
+    var index = 1
+    var value = List[byte]()
+    var token = copy empty
+    loop {
+        cp_skip_ws(mut parser)
+        if parser.at == line.len {
+            let valid = index == point.token_index &&
+                cursor == line.len &&
+                point.token.lo == cursor &&
+                point.stem.len == 0
+            return (valid, List[byte](), empty)
+        }
+        let (ok, decoded, span) = cp_parse_token(mut ed, mut parser, true, line.len)
+        if !ok || parser.err.set { return (false, List[byte](), empty) }
+        if index == point.token_index {
+            value = copy decoded
+            token = copy span
+            break
+        }
+        if span.hi >= cursor || index > point.token_index { return (false, List[byte](), empty) }
+        index += 1
+    }
+    cp_skip_ws(mut parser)
+    if parser.at != line.len || token.lo != point.token.lo || point.stem.len > value.len {
+        return (false, List[byte](), empty)
+    }
+    // Tolerant parsing accepts a final backslash for editing, but it is not
+    // a proven decoded byte at the caret. Never complete through half an escape.
+    var quote = 0
+    var at = token.lo
+    while at < cursor {
+        let c = line[at] as int
+        if quote == 39 {
+            if c == 39 { quote = 0 }
+            at += 1
+            continue
+        }
+        if c == 92 {
+            if at + 1 >= cursor { return (false, List[byte](), empty) }
+            at += 2
+            continue
+        }
+        if c == 39 && quote == 0 { quote = 39 }
+        if c == 34 { quote = if quote == 34 then 0 else 34 }
+        at += 1
+    }
+    for i in 0..point.stem.len {
+        if point.stem[i] != value[i] { return (false, List[byte](), empty) }
+    }
+    for b in value { if b == 0 as byte || b == 13 as byte { return (false, List[byte](), empty) } }
+    (true, value, token)
+}
+
+/// Project one proven named-handler E argument into a decoded shell query.
+/// Invalid E tokens and shell contexts with no completion remain refusals.
+pub fn comp_named_shell_query(
+    mut ed: Ed,
+    point: CmdParsePoint,
+    line: List[byte],
+    cursor: int,
+    ok: bool,
+    query: CompQuery,
+) -> (bool, CompQuery) {
+    var q = copy query
+    if point.bang_body ||
+        !point.command_known ||
+        point.token_index != 1 ||
+        !named_shell_command(ed.reg.entries[point.command - 1].name) {
+        return (ok, q)
+    }
+    let (valid, program, token) = comp_e_argument(mut ed, point, line, cursor)
+    if !valid { return (false, q) }
+    let command = ed.reg.entries[point.command - 1].name
+    let handoff = if command == "ed.shell.run" && program.len != 0 && program[0] == 33 as byte {
+        1
+    } else {
+        0
+    }
+    if point.stem.len < handoff || handoff != 0 && point.range.given { return (false, q) }
+    // The space prevents a literal leading bang in other handlers becoming
+    // the editor's !! prefix. Only shell.run owns that handoff interpretation.
+    var shell_line = bytes_of("! ")
+    for i in handoff..program.len { (mut shell_line).push(program[i]) }
+    let shell_cursor = point.stem.len - handoff + 2
+    let (have, ctx) = comp_shell_ctx_of(mut ed, shell_line, shell_cursor)
+    if !have ||
+        ctx.pos == SH_POS_NONE ||
+        ctx.replace_lo < 2 ||
+        ctx.replace_hi < ctx.replace_lo ||
+        ctx.replace_hi > program.len - handoff + 2 {
+        return (false, q)
+    }
+    let (_, sources, _) = comp_shell_route(ctx)
+    if sources == 0 && ctx.expands { return (false, q) }
+    q.kind = COMP_SHELL
+    q.domain = ""
+    q.stem = copy ctx.stem
+    q.replace = copy token
+    q.shell_line = copy shell_line
+    q.shell_cursor = shell_cursor
+    q.has_shell = true
+    q.e_stem_len = ctx.replace_hi - ctx.replace_lo
+    q.e_string = List[List[byte]]()
+    (mut q.e_string).push(copy program[0..ctx.replace_lo + handoff - 2])
+    (mut q.e_string).push(copy program[ctx.replace_hi + handoff - 2..program.len])
+    (true, q)
+}
+
+fn comp_e_string_items(q: CompQuery, mut items: List[CompItem]) {
+    if q.e_string.len != 2 { return }
+    for i in 0..items.len { items[i].e_string = copy q.e_string }
+}
+
+/// Return one fully encoded E token and the caret byte offset inside it.
+/// The shell suffix and separator belong inside it, not after the E quote.
+/// Requires the item’s E-string metadata to contain its decoded prefix and tail.
+pub fn comp_e_string_insert(item: CompItem, trailing_space: bool) -> (List[byte], int) {
+    var prefix = copy item.e_string[0]
+    for b in item.text { (mut prefix).push(b) }
+    let tail = copy item.e_string[1]
+    var consumed = 0
+    if trailing_space && !item.is_dir {
+        var same = item.suffix.len <= tail.len
+        for i in 0..item.suffix.len {
+            if i >= tail.len || item.suffix[i] != tail[i] { same = false; break }
+        }
+        for b in item.suffix { (mut prefix).push(b) }
+        if same { consumed = item.suffix.len }
+        if consumed == tail.len { (mut prefix).push(32 as byte) }
+    }
+    let caret = comp_quote_string(prefix).len - 1
+    var program = copy prefix
+    for i in consumed..tail.len { (mut program).push(tail[i]) }
+    (comp_quote_string(program), caret)
+}
