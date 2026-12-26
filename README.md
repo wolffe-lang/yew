@@ -154,7 +154,9 @@ command-completion build and test, and shard 1 of the unit and checked-case
 suites. One macOS smoke also builds the native editor and demo and runs four
 sampled oracle campaigns. This smoke result is not the full gate. The
 `full-matrix` label runs all Linux shards and fuzz families and the full
-macOS matrix instead of the Mac smoke.
+macOS matrix instead of the Mac smoke. Each `ci` run uses at most ten
+runners at once. Selected jobs keep their coverage; some wait for an
+earlier job's slots, even when that job fails or is skipped.
 
 Trunk pushes keep the full Linux set and the existing same-tree checks for
 macOS jobs. A running trunk push finishes; only the newest pending push is
