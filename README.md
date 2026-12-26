@@ -94,9 +94,9 @@ past 250 ms and `syn!` when it degrades; `ed.syn.status` and `ed.syn.set`
 work. There is no on-disk definition cache (`yew syn cache` refuses by name)
 and no structural block provider yet.
 Each campaign's reachable PTY goldens are gated by name against C yew's,
-those drawn in syntax colours included; the few coloured cases that need an
-unported feature (the sign column, the structural block provider, the
-definition cache, the theme commands) are recorded by name. Every path
+those drawn in syntax colours included. CI records the theme-switch repaint
+case and the cases that need the sign column, structural block provider or
+on-disk definition cache without gating on them. Every path
 not yet ported hard-errors naming its sagitta document and the port lane
 that lands it. The map of every sagitta
 directory and design document to a part of the port, and of every wolf gap the port has
@@ -299,13 +299,24 @@ monochrome styles and other UI roles remain unchanged; the global RGB
 quantizer is unchanged. The sample in `tests/theme16/sample.lu` emits 27 Wolf
 classes; the remaining registered styles belong to other grammars or surfaces.
 
-Choose a fixed theme in `init.fl` with `set({ theme: "quiver-dark" })`,
-`"quiver-light"`, `"quiver-16"`, or a custom name. `yew --theme NAME FILE`
-still takes precedence over `YEW_THEME`; both override configuration.
-`$XDG_CONFIG_HOME/yew/themes/NAME.fl` still overrides the bundled theme.
+In Line mode, press `t h` (or run `:ed.theme.pick`) to list themes from the
+runtime and your configuration. Move through the list to preview each theme.
+Enter, Space or a click applies it for the current session; Escape restores
+the original. Use `:theme NAME` to select by name, with Tab completion, or
+`:ed.theme.toggle` to switch between the last dark and light themes.
+
+Bundled themes: `quiver-16`, `quiver-dark`, `quiver-light`, `catppuccin-latte`,
+`catppuccin-mocha`, `dracula`, `gruvbox-dark`, `gruvbox-light`, `nord`,
+`solarized-dark`, and `solarized-light`.
+
+Choose a fixed theme in `init.fl` with `set({ theme: "quiver-dark" })` or
+another name. `yew --theme NAME FILE` takes precedence over `YEW_THEME`;
+both override configuration. `$XDG_CONFIG_HOME/yew/themes/NAME.fl` overrides
+the bundled theme of the same name.
 Setting a theme explicitly reloads its source; an unchanged probe result does
 not. The separate `theme_auto` background dark/light policy is unchanged.
-The full `tools/editing-row` run also gates the PTY theme matrix in hosted CI.
+The full `tools/editing-row` run checks the theme picker, every bundled theme,
+and the sixteen-colour matrix through a PTY.
 
 ## Selection display
 
