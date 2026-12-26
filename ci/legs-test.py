@@ -196,7 +196,7 @@ say("        id: tree\n" in lg and TREE_NAME in lg
 say(lg.count("github.token") == 1 and wf.count("LEGS_TOKEN") == 1
     and re.search(r"^        id: legs\n        env:\n(          .*\n)*          LEGS_TOKEN: \$\{\{ github\.token \}\}\n", lg, re.M) is not None,
     "L4 the plan's step, and no other, is given the workflow's token")
-say("    if: ${{ needs.legs.outputs.macos_fuzz == 'true' }}\n" in blocks["macos-fuzz"]
+say("    if: ${{ !cancelled() && needs.legs.result == 'success' && needs.legs.outputs.macos_fuzz == 'true' }}\n" in blocks["macos-fuzz"]
     and "    if: ${{ needs.legs.outputs.macos_perf == 'true' }}\n" in blocks["macos-perf"],
     "L4 macos-fuzz and macos-perf run where the plan says")
 # The names the lookup matches are the ones this workflow gives its macOS jobs.
@@ -269,8 +269,8 @@ PORT_FUZZ = {
 }
 pf = blocks.get("macos-port-fuzz", "")
 pf_steps = {m.group(1): m.group(2) for m in re.finditer(r"^      - name: (.*)\n((?:        .*\n|\n)*)", pf, re.M)}
-say("    needs: legs\n" in pf and re.search(r"^    runs-on: macos-latest$", pf, re.M) is not None
-    and "    if: ${{ contains(needs.legs.outputs.matrix_port, 'macos-latest') }}\n" in pf
+say("    needs: [legs, unit]\n" in pf and re.search(r"^    runs-on: macos-latest$", pf, re.M) is not None
+    and "    if: ${{ !cancelled() && needs.legs.result == 'success' && contains(needs.legs.outputs.matrix_port, 'macos-latest') }}\n" in pf
     and "        family: [port-shell, port-search]\n" in pf and "      fail-fast: false\n" in pf
     and "    name: fuzz (macOS arm64, ${{ matrix.family }})\n" in pf and "run: tools/fetch-toolchain\n" in pf
     and all(name in pf_steps and ("        if: ${{ !cancelled() && matrix.family == '%s' }}\n" % fam) in pf_steps[name]
@@ -306,13 +306,13 @@ fl = "run: tools/build-fakelsp --cc gcc\n"
 say(fl in cc and cc.index(fl) < cc.index("run: python3 -I tools/check-test-cases --shard"),
     "L4 checked-cases builds C's fake language server before its cases run")
 oc = blocks["oracle-cmdcomp"]
-say("    needs: legs\n" in oc and re.search(r"^    runs-on: ubuntu-24.04$", oc, re.M) is not None
-    and "    if: ${{ contains(needs.legs.outputs.matrix_oracle, 'ubuntu-24.04') }}\n" in oc
+say("    needs: [legs, port]\n" in oc and re.search(r"^    runs-on: ubuntu-24.04$", oc, re.M) is not None
+    and "    if: ${{ !cancelled() && needs.legs.result == 'success' && contains(needs.legs.outputs.matrix_oracle, 'ubuntu-24.04') }}\n" in oc
     and "          tools/run-perf-cmdcomp --build-only\n" in oc and "          PERF_PREBUILT=1 tools/run-perf-cmdcomp --trials 100\n" in oc,
     "L4 oracle-cmdcomp needs the legs and runs the linux oracle leg's perf_cmdcomp rows on ubuntu, where that leg runs")
 mc = blocks.get("macos-cmdcomp", "")
-say("    needs: legs\n" in mc and re.search(r"^    runs-on: macos-latest$", mc, re.M) is not None
-    and "    if: ${{ contains(needs.legs.outputs.matrix_oracle, 'macos-latest') }}\n" in mc
+say("    needs: [legs, port]\n" in mc and re.search(r"^    runs-on: macos-latest$", mc, re.M) is not None
+    and "    if: ${{ !cancelled() && needs.legs.result == 'success' && contains(needs.legs.outputs.matrix_oracle, 'macos-latest') }}\n" in mc
     and "          tools/run-perf-cmdcomp --build-only\n" in mc and "PERF_PREBUILT" not in mc
     and "tools/run-perf-cmdcomp" not in blocks["oracle"] and "    needs: [legs, oracle, macos-cmdcomp]\n" in blocks["macos-perf"],
     "L4 macos-cmdcomp needs the legs and builds the macOS oracle leg's perf_cmdcomp harness on macOS, where that leg runs, for macos-perf")
