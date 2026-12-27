@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 WEEKDAY = "37 9 * * 1-6"
 SUNDAY = "37 9 * * 0"
 MAC = "macos-latest"
+UNIT_TOTAL = len(json.loads((ROOT / "ci/linux-unit-plan.json").read_text())["shards"])
 WORKLOAD = {
     # Frozen before changing selection. Step names, comments and warning-only
     # echo lines are not work; commands and step conditions remain covered.
@@ -110,16 +111,19 @@ def validate(text):
         and "contains(needs.legs.outputs.matrix_oracle, 'ubuntu-24.04')" in block(text, "oracle-cmdcomp")
         and "tools/run-perf-cmdcomp --build-only" in block(text, "oracle-cmdcomp"))
     checks["pr-smoke-one-unit-one-checked-no-fuzz"] = bool(ordinary
-        and ordinary.get("unit_shards") == [1] and ordinary.get("checked_shards") == [1]
+        and ordinary.get("unit_shards") == [1] and ordinary.get("unit_total") == 8
+        and ordinary.get("unit_weighted") is False and ordinary.get("checked_shards") == [1]
         and ordinary.get("linux_fuzz") is False)
     checks["pr-smoke-wired-to-job-selection"] = (
         all(f"      {key}: ${{{{ steps.legs.outputs.{key} }}}}" in lg
-            for key in ("unit_shards", "checked_shards", "linux_fuzz"))
+            for key in ("unit_shards", "unit_total", "unit_weighted", "checked_shards", "linux_fuzz"))
         and "shard: ${{ fromJSON(needs.legs.outputs.unit_shards || '[]') }}" in block(text, "unit")
         and "shard: ${{ fromJSON(needs.legs.outputs.checked_shards || '[]') }}" in block(text, "checked-cases")
         and "    if: ${{ needs.legs.outputs.linux_fuzz == 'true' }}" in block(text, "fuzz"))
     checks["full-linux-fanout-on-label-trunk-schedule-and-dispatch"] = all(
-        d and d.get("unit_shards") == list(range(1, 9)) and d.get("checked_shards") == list(range(1, 17))
+        d and d.get("unit_shards") == list(range(1, UNIT_TOTAL + 1))
+        and d.get("unit_total") == UNIT_TOTAL and d.get("unit_weighted") is True
+        and d.get("checked_shards") == list(range(1, 17))
         and d.get("linux_fuzz") is True for d in (labelled, pushed, nightly, weekly, default, dispatched, preview))
     checks["trunk-coalesces-pending-without-cancelling-running"] = (
         "  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.head_ref) || "
