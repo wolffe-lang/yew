@@ -357,10 +357,10 @@ exit 0
 # value its cap depends on, or None); values are minutes.
 SLOWEST = {
     ("legs", None): 1,
-    # Run 51893763556 reached the prompt step at 87m18s, then hit the job cap.
-    # Reserve the full 12-minute step and two minutes for archive and cleanup:
-    # round 101m18s up to 102 minutes. The old 90-minute cap fails this check.
-    ("port", "ubuntu-24.04"): 102, ("port", "ubuntu-24.04-arm"): 57,
+    # Run 51919856212 reached the prompt step at 89m31s before its cutoff.
+    # Add the 12-minute prompt cap and two minutes for archive and cleanup;
+    # round 103m31s up to 103.6 minutes without losing the 30 % margin.
+    ("port", "ubuntu-24.04"): 103.6, ("port", "ubuntu-24.04-arm"): 57,
     # The macOS leg took 254.7-272.5 green (49712821731, 49681950722, 49341370562, 49190674141) and
     # was cut at its 286 in 49347051941, 49524541441, 49979375589 and 50173696402: 286.4, a lower bound.
     # Its two fuzz steps left for macos-port-fuzz; without them its slowest is 92.7 (49347051941: 92.4
