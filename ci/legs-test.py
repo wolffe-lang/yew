@@ -63,6 +63,7 @@ Exit 0 when every check passes, 1 otherwise.
 """
 import json
 import os
+from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -112,13 +113,17 @@ BEFORE = {
 }
 # The full Linux work stays on pushes and sweeps. The PR smoke uses shard
 # 1 of the original partitions, not a new one-shard partition.
-LINUX_ALL = {"unit_shards": list(range(1, 9)), "checked_shards": list(range(1, 17)), "linux_fuzz": True}
+UNIT_PLAN = json.loads((Path(ROOT) / "ci/linux-unit-plan.json").read_text())
+UNIT_TOTAL = len(UNIT_PLAN["shards"])
+LINUX_ALL = {"unit_shards": list(range(1, UNIT_TOTAL + 1)), "unit_total": UNIT_TOTAL, "unit_weighted": True,
+             "checked_shards": list(range(1, 17)), "linux_fuzz": True}
 BEFORE.update(LINUX_ALL, macos_fuzz=True, macos_perf=True, macos_smoke=False)
 MERGE = dict(LINUX_ALL, matrix_port=[BEFORE["matrix_port"][0], BEFORE["matrix_port"][2]],
              matrix_oracle=BEFORE["matrix_oracle"], macos_fuzz=False, macos_perf=False, macos_smoke=False)
 PUSH = dict(MERGE, macos_fuzz=True, macos_perf=True)
 SMOKE = dict(MERGE, matrix_oracle=[l for l in MERGE["matrix_oracle"] if l["os"] != M],
-             unit_shards=[1], checked_shards=[1], linux_fuzz=False, macos_smoke=True)
+             unit_shards=[1], unit_total=8, unit_weighted=False,
+             checked_shards=[1], linux_fuzz=False, macos_smoke=True)
 MOVED = {"matrix_port": [BEFORE["matrix_port"][1]], "matrix_oracle": [BEFORE["matrix_oracle"][1]]}
 
 
@@ -229,11 +234,14 @@ un = blocks["unit"]
 ucap = re.search(r"^    timeout-minutes: (\d+)$", un, re.M)
 say("    needs: legs\n" in un and re.search(r"^    runs-on: ubuntu-24.04$", un, re.M) is not None
     and "        shard: ${{ fromJSON(needs.legs.outputs.unit_shards || '[]') }}\n" in un
-    and "run: tools/check-test --shard ${{ matrix.shard }}/8\n" in un
-    and "run: tools/check-test --native --shard ${{ matrix.shard }}/8\n" in un
-    and "    name: unit (linux x86-64, shard ${{ matrix.shard }}/8)\n" in un
+    and "YEW_UNIT_WEIGHTED: ${{ needs.legs.outputs.unit_weighted }}\n" in un
+    and "run: tools/check-test --shard ${{ matrix.shard }}/${{ needs.legs.outputs.unit_total }}\n" in un
+    and "run: tools/check-test --native --shard ${{ matrix.shard }}/${{ needs.legs.outputs.unit_total }}\n" in un
+    and "    name: unit (linux x86-64, shard ${{ matrix.shard }}/${{ needs.legs.outputs.unit_total }})\n" in un
     and ucap is not None and int(ucap.group(1)) >= 1.3 * UNIT_MEASURED_8,
-    "L4 unit runs the planned shards from both eight-shard unit lanes, with the measured timeout margin")
+    "L4 Linux unit runs both lanes with the planned denominator and weighted mode")
+say(ucap is not None and max(s["budget_seconds"] for s in UNIT_PLAN["shards"]) <= 2 * int(ucap.group(1)) * 60 // 3,
+    "L6 weighted Linux unit budgets fit two thirds of the job cap")
 # #110 (yew#49): the macOS unit lanes left the port job for macos-unit, eight
 # round-robin shards on macOS (the partition the Linux unit job uses), run
 # exactly where the port's macOS leg runs, each capped at 180 minutes: at
