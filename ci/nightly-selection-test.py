@@ -24,7 +24,7 @@ WORKLOAD = {
     # The two perf_cmdcomp jobs fetch C yew's tree through fetch_git, which
     # tries a transport failure again; the fetch is otherwise the same.
     'port': '07c95c21e4c36afb39d1eca6378e5385116ff19e20d3021e97e497b373c114b3',
-    'unit': '64f495041bda714e834fcc4a52dc6e80af091a30ba733903dbb9cbe0382782b0',
+    'unit': 'cf19c06e13e17dac77a4e352d54acc6684a5835891cba51a4f08536ab5492559',
     'macos-unit': 'bdb302d2a0be4f1bf3413df1f2fc80d14940747804c667dbc137cb6532279bea',
     'macos-port-fuzz': '454de068fc489d1b6ef351172533b4d1ad0edef30a070ab16afb69cf0975b017',
     'fuzz': '884b806da8f1e9ef55773472d01bd4030152bd78d379f91f8d2ab7ab08bc4012',
