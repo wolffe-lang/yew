@@ -140,8 +140,8 @@ def open_and_switch(exe, root):
         assert s.ex('ed.file.open two.txt'), 'could not open second file'
         wait(s, lambda: shown(s, 'bravo marker'), 'two.txt')
         exact(s, [b'one.txt', b'two.txt'])
-        s.send(b'tp')
-        wait(s, lambda: shown(s, 'alpha beta'), 'tab prev')
+        assert s.ex('ed.file.open one.txt'), 'could not refocus the first file'
+        wait(s, lambda: shown(s, 'alpha beta'), 'previously opened file')
         exact(s, [b'one.txt', b'two.txt', b'one.txt'])
 
 
@@ -155,8 +155,10 @@ def duplicate_names(exe, root):
         s.send(b'\x1b')
         wait(s, lambda: footer(s,'south/shared.txt'), 'south disambiguated buffer line')
         exact(s, [b'south/shared.txt'])
-        s.send(b'tp')
-        wait(s, lambda: shown(s,'north marker') and footer(s,'north/shared.txt'), 'north body and disambiguated buffer line')
+        s.send(b'\x1b[<0;5;1M\x1b[<0;5;1m')
+        wait(s, lambda: shown(s,'north marker'), 'north body after clicking the first tab')
+        s.send(b'\x1b')
+        wait(s, lambda: footer(s,'north/shared.txt'), 'north disambiguated buffer line')
         exact(s, [b'south/shared.txt', b'north/shared.txt'])
 
 
