@@ -305,9 +305,16 @@ Enter, Space or a click applies it for the current session; Escape restores
 the original. Use `:theme NAME` to select by name, with Tab completion, or
 `:ed.theme.toggle` to switch between the last dark and light themes.
 
-Bundled themes: `quiver-16`, `quiver-dark`, `quiver-light`, `catppuccin-latte`,
-`catppuccin-mocha`, `dracula`, `gruvbox-dark`, `gruvbox-light`, `nord`,
-`solarized-dark`, and `solarized-light`.
+The bundle holds 71 themes. Three are the editor's own defaults:
+`quiver-16`, `quiver-dark` and `quiver-light`. Twenty-eight carry established
+palettes: Ayu, Catppuccin, Cobalt2, Dracula, Everforest, GitHub Dark, Gruvbox,
+Horizon, Kanagawa, Monokai, Moonlight, Night Owl, Nightfox, Nord, One Light,
+Palenight, Rosé Pine, Snazzy, Solarized, Synthwave, Tokyo Night and Tomorrow
+Night, some of them in a dark and a light form. The other forty were drawn for
+yew. A theme's file in `runtime/themes/` names where its colours come from,
+with the licence of the palettes added since the first eleven. The picker lists
+up to 256 bundled and user themes. Only the theme in use, or the one being
+previewed, is read and compiled.
 
 Choose a fixed theme in `init.fl` with `set({ theme: "quiver-dark" })` or
 another name. `yew --theme NAME FILE` takes precedence over `YEW_THEME`;
@@ -316,7 +323,10 @@ the bundled theme of the same name.
 Setting a theme explicitly reloads its source; an unchanged probe result does
 not. The separate `theme_auto` background dark/light policy is unchanged.
 The full `tools/editing-row` run checks the theme picker, every bundled theme,
-and the sixteen-colour matrix through a PTY.
+and the sixteen-colour matrix through a PTY. `tests/theme16/bundled.py` holds
+the sixty newest themes to contrast floors in truecolor, 256 and 16 colours,
+and refuses a theme that is nearly a copy of another. Some ports keep an
+upstream comment colour that is fainter than the floor; the file lists each.
 
 ## Selection display
 
