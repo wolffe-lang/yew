@@ -322,6 +322,28 @@ def workspace(f):
         expect(s, lambda rows: shows(rows, PAYLOAD), 'canonical workspace shares its recovery')
 
 
+def restored_workspace(f):
+    named = f.work / 'resident.txt'
+    named.write_bytes(b'existing named document\n')
+    with f.open(named.name) as s:
+        ready(s)
+        ex(s, 'tabnew')
+        expect(s, lambda rows: named.name in rows[0] and 'untitled' in rows[0], 'named and untitled tabs')
+        type_text(s, PAYLOAD)
+        end_editor(s, signal.SIGTERM)
+    state, = (f.state / 'yew/workspaces').glob('*/state.fl')
+    tabs = state.read_text().split('  tabs: [', 1)[1].split('  active_tab:', 1)[0]
+    assert 'path: nil' in tabs and named.name in tabs, tabs
+    with f.open() as s:
+        ask(s)
+        assert named.name in screen(s)[0], 'startup dropped the restored named tab'
+        s.send(b'r')
+        expect(s, lambda rows: shows(rows, PAYLOAD) and named.name in rows[0],
+               'recovered document in a separate tab beside the restored file')
+        save_and_check(s, f.work / 'recovered.txt', PAYLOAD)
+    assert named.read_bytes() == b'existing named document\n'
+
+
 def torn_tail(f):
     crash_with(f)
     stream = f.one()
@@ -447,6 +469,7 @@ ROWS = {
     'two-waiting': two_waiting,
     'live-owner': live_owner,
     'workspace': workspace,
+    'restored-workspace': restored_workspace,
     'torn-tail': torn_tail,
     'untouched': untouched,
     'empty': empty,
