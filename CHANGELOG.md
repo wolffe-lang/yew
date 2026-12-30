@@ -5,6 +5,16 @@ The format follows Keep a Changelog; the port has no release yet.
 
 ## Unreleased
 
+### Sixty more bundled themes (2026-12-29)
+
+- Themes: `t h` now lists 71 bundled themes. Twenty are ports of established
+  palettes, each naming its upstream and carrying its licence; forty are new.
+  Every one sets all 54 syntax roles and has its own sixteen-colour pens.
+- `tests/theme16/bundled.py` judges them: contrast in three colour depths, the
+  upstream's colours in a port, and at least 7.36 mean CIEDE2000 between any
+  two themes. `src/edit_theme_bundled_test.lu` loads and previews each one, and
+  the terminal picker rows walk the list to its end.
+
 ### A pinned tree's fetch is tried again after a transport failure (2026-12-19)
 
 - CI: a `git fetch` of a pinned tree stalled 300 seconds on "SSL connection
