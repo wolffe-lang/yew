@@ -1,0 +1,337 @@
+//! An unnamed document starts from empty. Its separate magic and filename
+//! namespace leave the named journal format and all named recovery unchanged.
+
+use util
+
+const UNNAMED_RESET: int = 3
+
+const UNNAMED_MAGIC: str = "YEU1"
+
+const JERR_UNNAMED_DIR: int = 10
+
+const JERR_UNNAMED_LOCK: int = 11
+
+fn unnamed_private_dir(dir: str) -> bool {
+    let st = path_lstat(dir)
+    let uid = os_euid() else -1
+    st.ok && st.kind == KIND_DIR && st.uid == uid && st.mode & 63 == 0
+}
+
+fn unnamed_stem(workspace: str) -> str {
+    "unnamed-{hex16(path_fnv64(workspace))}-"
+}
+
+fn unnamed_header(workspace: str) -> List[byte] {
+    var out = UNNAMED_MAGIC.bytes()
+    put_u64_le(mut out, workspace.len)
+    for b in workspace.bytes() { (mut out).push(b) }
+    put_u32_le(mut out, crc32_of(out, 0, out.len))
+    out
+}
+
+fn unnamed_header_end(data: List[byte], workspace: str) -> int {
+    if data.len < 16 || data.len - 16 < workspace.len { return 0 }
+    for i in 0..4 { if data[i] != UNNAMED_MAGIC.bytes()[i] { return 0 } }
+    if u64_le_at(data, 4) != workspace.len { return 0 }
+    for i in 0..workspace.len { if data[12 + i] != workspace.bytes()[i] { return 0 } }
+    let at = 12 + workspace.len
+    if u32_le_at(data, at) != crc32_of(data, 0, at) { return 0 }
+    at + 4
+}
+
+fn unnamed_held(j: Journal) -> bool {
+    let st = fd_stat(j.fd)
+    let named = path_lstat(j.path)
+    private_regular(st) &&
+        private_regular(named) &&
+        st.dev == named.dev &&
+        st.ino == named.ino &&
+        owner_matches("{j.path}.owner", j.owner_fd)
+}
+
+fn unnamed_journal(fd: int, owner: JournalOwner, dir: str, path: str, workspace: str) -> Journal {
+    var j = journal_none()
+    j.fd = fd
+    j.owner_fd = owner.fd
+    j.dir = dir
+    j.path = path
+    j.source = workspace
+    j.unnamed = true
+    j.open = true
+    j
+}
+
+fn unnamed_open_error(workspace: str, reason: int) -> Journal {
+    var j = journal_none()
+    j.source = workspace
+    j.reason = reason
+    j
+}
+
+// The first header and operation are one write, followed by the creation
+// barriers. No .base or workspace state write is needed.
+fn unnamed_create(mut reg: JournalSet, workspace: str, record: List[byte]) -> Journal {
+    let dir = journal_dir() else { return unnamed_open_error(workspace, JERR_UNNAMED_DIR) }
+    if !unnamed_private_dir(dir) {
+        if !path_lstat(dir).missing || !util.mkdirs(dir, 448) || !unnamed_private_dir(dir) {
+            return unnamed_open_error(workspace, JERR_UNNAMED_DIR)
+        }
+    }
+    let stem = unnamed_stem(workspace)
+    let now = time_unix_ms()
+    loop {
+        let serial = next_temp_counter()
+        let path = "{dir}/{stem}{now}-{os_pid()}-{serial}.yewj"
+        let before = path_lstat(path)
+        if before.ok { continue }
+        if !before.missing { return unnamed_open_error(workspace, JERR_UNNAMED_DIR) }
+        let owner = owner_take_mode(path, true)
+        if owner.busy { continue }
+        if owner.fd < 0 { return unnamed_open_error(workspace, JERR_UNNAMED_LOCK) }
+        let fd = fs_open_perm(path, 4, 384) else |e| match e {
+            exists => { owner_release(owner); continue },
+            _ => { owner_release(owner); return unnamed_open_error(workspace, JERR_UNNAMED_DIR) },
+        }
+        var j = unnamed_journal(fd, owner, dir, path, workspace)
+        registry_add(mut reg, path, j.owner_fd)
+        var data = unnamed_header(workspace)
+        for b in record { (mut data).push(b) }
+        j.expected_size = 0
+        if !journal_write_record(mut j, data) {
+            // No completed record ever used this name.
+            let _ = unnamed_discard(mut reg, mut j)
+            return unnamed_open_error(workspace, JERR_APPEND)
+        }
+        if journal_sync(mut j) && !fsync_directory(dir) {
+            j.failed = true
+            j.reason = JERR_SYNC
+            util.log_error("cannot sync unnamed journal directory {dir}")
+        }
+        return j
+    }
+}
+
+fn unnamed_remove(j: Journal) -> bool {
+    if !unnamed_held(j) || !remove_quiet(j.path) { return false }
+    if !fsync_directory(j.dir) { util.log_warn("cannot sync removal of {j.path}") }
+    true
+}
+
+fn unnamed_discard(mut reg: JournalSet, mut j: Journal) -> bool {
+    let ok = unnamed_remove(j)
+    if !ok { util.log_warn("kept unnamed recovery journal {j.path}") }
+    journal_close(mut reg, mut j)
+    ok
+}
+
+fn unnamed_enabled(ec: EditCtx) -> bool { !ec.has_meta && ec.unnamed_workspace.len != 0 }
+
+/// Short reason for an unnamed journal failure; suitable for the status line.
+pub fn unnamed_issue(reason: int) -> str {
+    match reason {
+        4 => "could not write journal",
+        5 => "could not sync journal",
+        10 => "state directory unavailable",
+        11 => "could not lock journal",
+        _ => "journal I/O error",
+    }
+}
+
+fn unnamed_record(mut ec: EditCtx, op: int, at: int, b: List[byte], lo: int, hi: int) {
+    if ec.jrnl.reason != JERR_OK || lo == hi { return }
+    if ec.has_jrnl {
+        let _ = journal_record(mut ec.jrnl, op, at, b, lo, hi)
+    } else {
+        let bytes = journal_record_bytes(op, at, b, lo, hi)
+        ec.jrnl = unnamed_create(mut ec.journals, ec.unnamed_workspace, bytes)
+        ec.has_jrnl = ec.jrnl.open
+        ec.unnamed_sync_dir = ec.has_jrnl && ec.jrnl.failed
+    }
+}
+
+// Undo, redo and rollbacks must also write their edit operations. Named
+// navigation continues to use its existing ensure/append policy.
+fn journal_undo_record(mut ec: EditCtx, op: int, at: int, b: List[byte], len: int) {
+    if unnamed_enabled(ec) {
+        unnamed_record(mut ec, op, at, b, 0, len)
+    } else if ec.has_jrnl {
+        let _ = journal_record(mut ec.jrnl, op, at, b, 0, len)
+    }
+}
+
+fn unnamed_boundary(mut ec: EditCtx) {
+    if textbuf_len(ec.tb) == 0 {
+        if ec.has_jrnl {
+            if !unnamed_remove(ec.jrnl) { return }
+            journal_close(mut ec.journals, mut ec.jrnl)
+            ec.has_jrnl = false
+        }
+        ec.jrnl = journal_none()
+        ec.unnamed_sync_dir = false
+        return
+    }
+    if ec.jrnl.reason != JERR_OK {
+        // Replace the in-memory gap with one full-text record. If the
+        // append tore, cut only the bytes after the last complete record.
+        // A crash during repair still leaves that earlier valid prefix.
+        let b = textbuf_bytes(ec.tb)
+        let snapshot = journal_record_bytes(UNNAMED_RESET, 0, b, 0, b.len)
+        if ec.has_jrnl {
+            let n = ec.jrnl.expected_size
+            if !unnamed_held(ec.jrnl) || fd_stat(ec.jrnl.fd).size < n { return }
+            fs_truncate(ec.jrnl.fd, n) else { return }
+            let _ = fs_seek(ec.jrnl.fd, n, 0) else { return }
+            if !journal_write_record(mut ec.jrnl, snapshot) { return }
+            ec.jrnl.failed = false
+            ec.jrnl.reason = JERR_OK
+        } else {
+            ec.jrnl = unnamed_create(mut ec.journals, ec.unnamed_workspace, snapshot)
+            ec.has_jrnl = ec.jrnl.open
+            ec.unnamed_sync_dir = ec.has_jrnl && ec.jrnl.failed
+            return
+        }
+    }
+    if ec.has_jrnl && journal_sync(mut ec.jrnl) && ec.unnamed_sync_dir {
+        if fsync_directory(ec.jrnl.dir) {
+            ec.unnamed_sync_dir = false
+        } else {
+            ec.jrnl.failed = true
+            ec.jrnl.reason = JERR_SYNC
+            util.log_error("cannot sync unnamed journal directory {ec.jrnl.dir}")
+        }
+    }
+}
+
+struct UnnamedCandidate {
+    path: str,
+    s: int,
+    ns: int,
+}
+
+fn unnamed_newer(a: UnnamedCandidate, b: UnnamedCandidate) -> bool {
+    if a.s != b.s { return a.s > b.s }
+    if a.ns != b.ns { return a.ns > b.ns }
+    let n = if a.path.len < b.path.len then a.path.len else b.path.len
+    for i in 0..n {
+        if a.path.bytes()[i] != b.path.bytes()[i] { return a.path.bytes()[i] < b.path.bytes()[i] }
+    }
+    a.path.len < b.path.len
+}
+
+/// Candidate names are only a shortcut; the full workspace is checked
+/// under each individual lock before its text can be offered.
+pub fn unnamed_candidates(workspace: str) -> (List[str], bool) {
+    var paths = List[str]()
+    let dir = journal_dir() else { return (paths, false) }
+    let named = path_lstat(dir)
+    if named.missing { return (paths, false) }
+    if !unnamed_private_dir(dir) { return (paths, true) }
+    let entries = fs_read_dir_entries(dir) else { return (paths, true) }
+    let stem = unnamed_stem(workspace)
+    var candidates = List[UnnamedCandidate]()
+    for entry in entries {
+        if entry.len <= 1 + stem.len + 5 { continue }
+        let name = str_from_utf8(entry[1..entry.len]) else { continue }
+        if name[0..stem.len] != stem || name[name.len - 5..name.len] != ".yewj" { continue }
+        let path = "{dir}/{name}"
+        let st = path_lstat(path)
+        if private_regular(st) {
+            (mut candidates).push(UnnamedCandidate { path: path, s: st.mtime_s, ns: st.mtime_ns })
+        }
+    }
+    util.sort_stable(mut candidates, unnamed_newer)
+    for c in candidates { (mut paths).push(c.path) }
+    (paths, false)
+}
+
+fn unnamed_replay(data: List[byte], start: int, mut ec: EditCtx) -> int {
+    var at = start
+    while data.len - at >= JOURNAL_RECORD_FIXED {
+        let op = data[at] as int
+        let off = u64_le_at(data, at + 1)
+        let len = u64_le_at(data, at + 9)
+        if off < 0 || len < 0 || len > data.len - at - JOURNAL_RECORD_FIXED { break }
+        let end = at + 17 + len
+        if crc32_of(data, at, end) != u32_le_at(data, end) { break }
+        if op == UNNAMED_RESET && off == 0 {
+            let old = textbuf_len(ec.tb)
+            if old != 0 && !edit_delete(mut ec, Span { lo: 0, hi: old }) { break }
+            if !edit_insert_part(mut ec, 0 as ByteOff, data, at + 17, end) { break }
+        } else if !apply_record(mut ec, op, off, data, at + 17, len) {
+            break
+        }
+        at = end + 4
+    }
+    at
+}
+
+/// Opens, validates and claims a candidate. Keep the returned descriptor
+/// registered until the user answers, including across subprocess forks.
+pub fn unnamed_claim(mut reg: JournalSet, workspace: str, path: str) -> (Journal, List[byte]) {
+    let empty = List[byte]()
+    if registry_has(reg, path) || !private_regular(path_lstat(path)) {
+        return (journal_none(), empty)
+    }
+    let owner = owner_take_mode(path, true)
+    if owner.busy { return (journal_none(), empty) }
+    if owner.fd < 0 { return (unnamed_open_error(workspace, JERR_UNNAMED_LOCK), empty) }
+    let fd = fs_open_mode(path, 3 + 16) else {
+        owner_release(owner)
+        return (
+            if path_lstat(path).missing {
+                journal_none()
+            } else {
+                unnamed_open_error(workspace, JERR_IO)
+            },
+            empty,
+        )
+    }
+    var j = unnamed_journal(fd, owner, path_dirname(path), path, workspace)
+    registry_add(mut reg, path, j.owner_fd)
+    if !unnamed_held(j) {
+        journal_close(mut reg, mut j)
+        return (unnamed_open_error(workspace, JERR_IO), empty)
+    }
+    let data = fs_read_bytes(path) else {
+        journal_close(mut reg, mut j)
+        return (unnamed_open_error(workspace, JERR_IO), empty)
+    }
+    let at = unnamed_header_end(data, workspace)
+    if at == 0 {
+        util.log_warn("kept unrecognized unnamed recovery journal {path}")
+        journal_close(mut reg, mut j)
+        return (journal_none(), empty)
+    }
+    var scratch = editctx_new(take textbuf_new())
+    j.expected_size = unnamed_replay(data, at, mut scratch)
+    let bytes = textbuf_bytes(scratch.tb)
+    textbuf_free(mut scratch.tb)
+    if bytes.len == 0 {
+        if j.expected_size == data.len {
+            let _ = unnamed_discard(mut reg, mut j)
+        } else {
+            journal_close(mut reg, mut j)
+        }
+        return (journal_none(), empty)
+    }
+    (j, bytes)
+}
+
+/// Only the affirmative answer may trim a torn tail and start appending.
+pub fn unnamed_resume(j: Journal) -> bool {
+    if !unnamed_held(j) { return false }
+    let st = fd_stat(j.fd)
+    if st.size < j.expected_size { return false }
+    if st.size != j.expected_size {
+        fs_truncate(j.fd, j.expected_size) else { return false }
+        if !fsync_full(j.fd) { return false }
+        util.log_warn("ignored incomplete or corrupt unnamed recovery tail in {j.path}")
+    }
+    let _ = fs_seek(j.fd, j.expected_size, 0) else { return false }
+    true
+}
+
+/// Remove one explicitly discarded unnamed journal, then release its owner.
+pub fn unnamed_offer_discard(mut reg: JournalSet, mut j: Journal) -> bool {
+    unnamed_discard(mut reg, mut j)
+}
