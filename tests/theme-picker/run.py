@@ -44,6 +44,69 @@ COLORS = {
     'solarized-dark': (rgb('002b36'), rgb('6c71c4')),
     'solarized-light': (rgb('fdf6e3'), rgb('6c71c4')),
 }
+COLORS.update((name, (rgb(bg), rgb(keyword))) for name, bg, keyword in map(str.split, '''
+arctic-voltage 00131c 39ffff
+ash-violet 24212c efd27f
+ayu-dark 0f1419 ff7733
+ayu-light fafafa ff7733
+boreal-flame 0c223b ffac62
+cedar-ember 402a16 ffc0a0
+cedar-shadow 292014 f3b77c
+chalk-citrus fff4cc 274c98
+cherry-static 050000 ff4444
+cloud-copper e6edf4 c05b23
+coal-moss 151b17 b7a7d2
+cobalt2 193549 ff9d00
+console-orchard fbf4db 20428c
+copper-tide 102d2a ff996d
+deep-harbor 10292d efd27f
+emberglass 301a17 8fcbe8
+everforest 2d353b e67e80
+everforest-light fdf6e3 f85552
+fog-garden f2f6f3 913447
+github-dark 30363d ff7b72
+glacier-ink 10232c ecabd3
+horizon 1c1e26 a86ec9
+ink-lantern 10192b 89d0a2
+ivory-signal fffbed b00020
+kanagawa 1f1f28 957fb8
+limewash f3fbdc 285580
+linen-contrast fff9ec 98231d
+midnight-signal 08080d 8fcbe8
+mint-letter def6e6 933652
+monokai 26292c f92672
+moonlight 222436 af9fff
+morning-mist e4f3ff 285580
+moss-beacon 1b3117 ffc34b
+night-owl 011627 c792ea
+nightfox 192330 9d79d6
+ocean-parchment e0f0f9 6d3594
+one-light fafafa a626a4
+orchid-rain 30213b 82e7e2
+oxide-dusk 281b13 a5d393
+palenight 292d3e ff5370
+paper-sun fff4c8 346231
+plum-slate 291b2a a5d393
+plum-snow f4ebff 236438
+polar-night 0a111b d7b5f2
+porcelain-bay f0fbf8 a13229
+rose-ledger ffebef 006e6e
+rose-pine 191724 31748f
+rose-pine-dawn faf4ed 286983
+rusted-sky 3a1c1e 8fcbff
+saffron-iron 302719 ffd263
+sandstone-page ffefdf 236b78
+slate-coral 293238 ff9b92
+snazzy 282a36 ff6ac1
+snow-contrast ffffff 346231
+synthwave 262335 fede5d
+terracotta-night 1d1614 d5a4cc
+tokyo-night 1a1b26 7dcfff
+tomorrow-night 1d1f21 de935f
+velvet-circuit 321638 c0f36c
+violet-river 211b43 97ee9f
+'''.strip().splitlines()))
+NAMES = sorted(COLORS)
 
 
 def has(rows, text):
@@ -91,7 +154,7 @@ def open_row(s):
     frame = open_picker(s)
     _, y = find(frame[1], DARK)
     assert 'current' in frame[1][y], 'current tag not on the active theme'
-    assert has(frame[1], 'catppuccin-latte') and has(frame[1], 'solarized-light'), 'bundled names missing'
+    assert has(frame[1], f'{len(NAMES)}/{len(NAMES)}'), 'bundled names missing'
     assert has(frame[1], 'Enter/Space/click apply | Esc cancel'), 'no apply instructions'
     themed(frame, DARK)
     # In a prompt it also opens without arguments. Refusing extra arguments
@@ -116,7 +179,7 @@ def move_row(s):
     themed(frame, DARK)
     s.send(b'gruvbox-light')
     frame = s.frame('filter')
-    assert has(frame[1], TITLE) and has(frame[1], '1/11'), 'filter did not narrow the themes'
+    assert has(frame[1], TITLE) and has(frame[1], f'1/{len(NAMES)}'), 'filter did not narrow the themes'
     # The held dark row is gone; the display and preview agree on the new selection.
     themed(frame, 'gruvbox-light')
 
@@ -142,8 +205,14 @@ def space_row(s):
 
 
 def click_row(s):
-    _, rows = open_picker(s)
-    x, y = find(rows, LIGHT)
+    open_picker(s)
+    # The next theme may be below the list's edge: scroll it in, then go back,
+    # so that the click lands on a row that is not selected.
+    s.send(DOWN)
+    s.send(UP)
+    frame = s.frame('before-click')
+    themed(frame, DARK)
+    x, y = find(frame[1], LIGHT)
     s.send(sgr(0, x, y))
     s.send(sgr(0, x, y, release=True))
     applied(s)
@@ -268,8 +337,9 @@ def many_page_row(s):
     backgrounds = many_themes(s)
     open_picker(s)
     s.send(HOME)
-    for _ in range(8):
-        s.send(PAGE_DOWN)
+    for _ in range(len(backgrounds) + len(COLORS)):
+        s.send(PAGE_DOWN, .04)
+    s.pump(.2)
     last_preview(s.frame('last-by-page-down'), backgrounds)
     # A non-empty query must also keep more than 32 ranked matches.
     s.send(b'zz-wide')
@@ -307,6 +377,34 @@ def selectable_total_row(s):
     assert seen == names and name == names[-1], ('not one ordered pass then stop', seen, name)
 
 
+def bundled_end_row(s):
+    # Only the bundled themes: walk from the first to the last, each one
+    # previewed in its own colours, then stop. Escape restores the original.
+    open_picker(s)
+    s.send(HOME)
+    for i, name in enumerate(NAMES):
+        frame = s.frame(f'bundled-{i:02d}')
+        assert selected_name(frame, NAMES) == name, ('bundled order', i, name)
+        themed(frame, name)
+        s.send(DOWN)
+    frame = s.frame('bundled-stop')
+    assert selected_name(frame, NAMES) == NAMES[-1], 'moved past the last theme'
+    s.send(ESC)
+    themed(s.frame('bundled-cancelled'), DARK)
+
+
+def bundled_exact_row(s):
+    # Each of these is also the start of a longer bundled name.
+    for short in ('everforest', 'rose-pine'):
+        open_picker(s)
+        s.send(short.encode())
+        frame = s.frame(short)
+        assert selected_name(frame, NAMES) == short, ('exact bundled name', short)
+        themed(frame, short)
+        s.send(ENTER)
+        applied(s, short, f'{short}-applied')
+
+
 def staged_row(s):
     path = user_themes(s) / 'quiver-light.fl'
     original = (ROOT / 'runtime/themes/quiver-light.fl').read_text()
@@ -333,8 +431,7 @@ def history_row(s):
     s.send(b':theme nord\r')
     themed(s.frame('set-dark'), 'nord')
     open_picker(s)
-    # From Nord go past quiver-16 and quiver-dark to quiver-light.
-    s.send(DOWN * 3)
+    s.send(DOWN * (NAMES.index(LIGHT) - NAMES.index('nord')))
     s.send(ENTER)
     applied(s)
     s.send(b':ed.theme.toggle\r')
@@ -359,6 +456,8 @@ CASES = {
     'theme-picker-many-down': many_down_row,
     'theme-picker-many-page-down': many_page_row,
     'theme-picker-selectable-total': selectable_total_row,
+    'theme-picker-bundled-end': bundled_end_row,
+    'theme-picker-bundled-exact': bundled_exact_row,
     'theme-picker-staged': staged_row,
     'theme-set-completion': completion_row,
     'theme-toggle-history': history_row,
