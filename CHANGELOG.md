@@ -5,6 +5,12 @@ The format follows Keep a Changelog; the port has no release yet.
 
 ## Unreleased
 
+### The status line names the Fortran source form (2026-12-30)
+
+- A Fortran buffer's status line ends with `fortran` or `fortran(fixed)`, as
+  the C editor's does. The two forms are coloured by different definitions,
+  and nothing else on the screen says which one was chosen.
+
 ### Sixty more bundled themes (2026-12-29)
 
 - Themes: `t h` now lists 71 bundled themes. Twenty are ports of established
