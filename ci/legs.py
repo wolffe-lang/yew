@@ -48,7 +48,9 @@ ci/legs-test.py is this file's proof and runs first in the same job.
 import argparse
 import json
 import os
+from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 import urllib.error
@@ -121,7 +123,13 @@ def legs(event, leave=(), labels=(), profile="full", schedule=""):
     """Return matrices and their reason; only pushes may reuse green kinds."""
     selected = selected_profile(event, labels, profile, schedule)
     smoke = selected == "smoke"
-    out = {"unit_shards": [1] if smoke else list(range(1, 9)),
+    if smoke:
+        unit_total = 8
+    else:
+        layout = runpy.run_path(str(Path(__file__).with_name("linux-unit-layout.py")))
+        unit_total = len(layout["verified"](Path(__file__).resolve().parent.parent)["shards"])
+    out = {"unit_shards": [1] if smoke else list(range(1, unit_total + 1)),
+           "unit_total": unit_total, "unit_weighted": not smoke,
            "checked_shards": [1] if smoke else list(range(1, 17)), "linux_fuzz": not smoke,
            "macos_smoke": smoke}
     if selected == "full":
@@ -308,7 +316,7 @@ def main():
     try:
         selected = selected_profile(a.event, labels, profile, schedule)
         out, why = legs(a.event, set(leave), labels, profile, schedule)
-    except ValueError as e:
+    except (OSError, ValueError, KeyError, TypeError) as e:
         print("legs: " + str(e), file=sys.stderr)
         return 2
     say(why)

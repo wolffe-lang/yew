@@ -156,6 +156,15 @@ sampled oracle campaigns. This smoke result is not the full gate. The
 `full-matrix` label runs all Linux shards and fuzz families and the full
 macOS matrix instead of the Mac smoke.
 
+Full Linux unit jobs use twelve groups based on measured file times in the
+wolf-test and native steps. The workload estimate, including padding and
+setup, must stay within 108 minutes of the 162-minute job limit. The plan
+checks that every file appears once. Refresh `ci/linux-unit-costs.tsv` and
+regenerate `ci/linux-unit-plan.json` with `ci/plan-linux-unit-shards.py`
+when the file inventory changes. The ordinary smoke retains its original
+round-robin shard 1 of 8; macOS unit shards and individual checked-case
+shards are unchanged.
+
 Trunk pushes keep the full Linux set and the existing same-tree checks for
 macOS jobs. A running trunk push finishes; only the newest pending push is
 kept. Scheduled runs at 09:37 UTC run the full Linux set Monday through
