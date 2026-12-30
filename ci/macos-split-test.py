@@ -123,19 +123,13 @@ def validate(text):
     # (45075029709) and 255.6 (45129915974): 318 and 333, under GitHub's
     # 360-minute ceiling for a hosted job.
     assert "    timeout-minutes: ${{ matrix.os == 'macos-latest' && 333 || 318 }}\n" in oracle
-    # #112: the port job's Linux legs are its `tools/build --all` and a
-    # minute of checks. At 8967813 (run 42362461870) the ubuntu leg was cut
-    # at its 60-minute cap mid-build on the first attempt and took 49
-    # minutes on the second; 92e49f5's took 55, trunk's 7009fb2 37
-    # (42190104067), the aarch64 leg 46. The cap clears the cut 60 by half
-    # again; macOS keeps its 240.
+    # The split's macOS cap is 125 (ci/legs-test.py L6). The Linux x86-64
+    # arm of the expression can take its own measured budget without
+    # affecting either the macOS cap or the Linux arm64 refusal leg.
     port = job(text, "port")
-    cap = re.search(r"^    timeout-minutes: \$\{\{ matrix\.os == 'macos-latest' && (\d+) \|\| (\d+) \}\}$", port, re.M)
-    # #120: macOS 250 (its leg took 189 in the nightly 42862922049). Since
-    # the syntax engine it took 219.8 (the nightly 45048816590): 286. Its two
-    # fuzz steps then moved to macos-port-fuzz: 125 (ci/legs-test.py L6).
-    assert cap is not None and int(cap.group(1)) == 125
-    assert int(cap.group(2)) >= 90
+    cap = re.search(r"^    timeout-minutes: \$\{\{ matrix\.os == 'macos-latest' && (\d+) \|\| "
+                    r"(?:matrix\.os == 'ubuntu-24\.04' && [1-9][0-9]* \|\| )?(\d+) \}\}$", port, re.M)
+    assert cap is not None and (int(cap[1]), int(cap[2])) == (125, 90), "macOS and Linux arm64 port caps"
     # #120: fuzz_panes alone in its family on both hosts, fuzz_cmdparse
     # without it, every cap at least 30 % over the measured time.
     linux_fuzz = job(text, "fuzz")

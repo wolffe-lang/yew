@@ -349,16 +349,18 @@ exit 0
 """
 
 
-# L6 (#120): every job's cap is at least 30 % over the slowest time any
-# of its legs, shards or families took in five runs: the Sunday sweep
-# 42862922049 and the pull request runs 42921677875, 42922808966,
-# 42996095311 and 42996771451. A job cut at its cap counts its cut, a lower
-# bound. A family a split made counts the sum of its steps' slowest times
-# there, and its setup. Minutes; a key is (job, the matrix value its cap
-# depends on, or None).
+# L6 (#120): every job's cap has at least 30 % margin over its workload.
+# The original measurements were the Sunday sweep 42862922049 and pull
+# request runs 42921677875, 42922808966, 42996095311 and 42996771451.
+# A cut is a lower bound. Where only part of a workload completed, allow
+# the observed time plus the remaining budget. A key is (job, the matrix
+# value its cap depends on, or None); values are minutes.
 SLOWEST = {
     ("legs", None): 1,
-    ("port", "ubuntu-24.04"): 66, ("port", "ubuntu-24.04-arm"): 57,
+    # Run 51919856212 reached the prompt step at 89m31s before its cutoff.
+    # Add the 12-minute prompt cap and two minutes for archive and cleanup;
+    # round 103m31s up to 103.6 minutes without losing the 30 % margin.
+    ("port", "ubuntu-24.04"): 103.6, ("port", "ubuntu-24.04-arm"): 57,
     # The macOS leg took 254.7-272.5 green (49712821731, 49681950722, 49341370562, 49190674141) and
     # was cut at its 286 in 49347051941, 49524541441, 49979375589 and 50173696402: 286.4, a lower bound.
     # Its two fuzz steps left for macos-port-fuzz; without them its slowest is 92.7 (49347051941: 92.4
@@ -409,10 +411,16 @@ def cap_for(block, value):
     v = m.group(1).strip()
     if v.isdigit():
         return int(v)
-    e = re.fullmatch(r"\$\{\{ matrix\.([a-z]+) == '([^']+)' && (\d+) \|\| (\d+) \}\}", v)
+    # Accept only a chain of matrix equality checks and positive minute
+    # values, not arbitrary GitHub Actions expressions.
+    branch = r"matrix\.([a-z]+) == '([^']+)' && ([1-9][0-9]*) \|\| "
+    e = re.fullmatch(r"\$\{\{ ((?:" + branch + r")+)([1-9][0-9]*) \}\}", v)
     if e is None:
         return None
-    return int(e.group(3)) if value == e.group(2) else int(e.group(4))
+    clauses = re.findall(branch, e.group(1))
+    if len({field for field, _, _ in clauses}) != 1:
+        return None
+    return next((int(minutes) for _, cell, minutes in clauses if value == cell), int(e.group(5)))
 
 
 short = []
@@ -432,7 +440,9 @@ for j in JOBS:
         c = cap_for(b, v)
         if c is None or c < 1.3 * SLOWEST[key]:
             short.append("%s %s: cap %s under 1.3 x %s" % (j, v, c, SLOWEST[key]))
-say(not short, "L6 every job's cap is at least 30 % over its slowest measured time" + ("" if not short else ": " + "; ".join(short)))
+say(cap_for(blocks["port"], A) == 90 and cap_for(blocks["port"], M) == 125,
+    "L6 the Linux arm64 and macOS port caps stay unchanged")
+say(not short, "L6 every job's cap is at least 30 % over its workload budget" + ("" if not short else ": " + "; ".join(short)))
 
 
 def nightly_red(existing="", label_rc=0):

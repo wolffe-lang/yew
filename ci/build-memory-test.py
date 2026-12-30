@@ -336,7 +336,7 @@ WORKFLOWS = {
     # the perf_cmdcomp jobs' C tree fetched through fetch_git. It also pins
     # the planner's diagnostic self-tests, which must pass before any build
     # jobs are selected; those tests themselves never invoke a compiler.
-    ".github/workflows/ci.yml": "368afed478d1f47d7e0b9cdef06c6765a21b065bd2c9606c0c929d4237738a83",
+    ".github/workflows/ci.yml": "bb3d0e29ea52f062acc0d6ae66badd396d634890c92e745e3d87d7dedccfb4d0",
     ".github/workflows/toyvm.yml": "dd36e8c9db62dfe80a252f6a064524b528762d0a48646984fbca54a7d70dd89f",
     ".github/workflows/float-hosts.yml": "8cf81c1fa1b90dd0b994ab270e4f3d5f6d279955219ed09aae7ef6aab34f9efb",
 }
