@@ -229,9 +229,11 @@ def failed_save(f):
     with f.open() as s:
         type_text(s, PAYLOAD)
         stream = f.one()
+        before = stream.read_bytes()
         ex(s, 'w directory')
-        expect(s, lambda rows: 'could not' in rows[-1], 'save refused')
-        assert stream.exists(), 'failed write dropped the recovery record'
+        expect(s, lambda rows: any('could not inspect directory' in row for row in rows[-2:]),
+               'save refused without closing the command prompt')
+        assert stream.read_bytes() == before, 'failed write changed the recovery record'
         end_editor(s, signal.SIGKILL)
     with f.open() as s:
         ask(s)
