@@ -5,6 +5,16 @@ The format follows Keep a Changelog; the port has no release yet.
 
 ## Unreleased
 
+### Text in a buffer without a name survives a crash (2026-12-31)
+
+- A buffer without a name has a recovery journal from its first edit. After a
+  closed terminal, a lost connection, a signal or a crash, the next start in
+  the same workspace offers the text: `r` recovers it in a new tab, `d`
+  discards it, Escape leaves it for later. C yew keeps none of it.
+- Saving under a name, emptying the buffer or `:q!` in it removes the journal.
+  When the state directory cannot be written, yew says so once and typing
+  goes on.
+
 ### The terminal's title names the focused file (2026-12-31)
 
 - The window title shows the name on the buffer line, with ` *` after it while
