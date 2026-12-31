@@ -137,7 +137,12 @@ def trial(name):
             pid = s.pid
             (root/'child.pid').write_text(str(pid))
             os.kill(pid, signal.SIGKILL)
-            child, s.status = os.waitpid(pid, 0)
+            # Read meanwhile: on macOS a process with unread terminal output does not end.
+            end = time.monotonic() + 10
+            child = 0
+            while child == 0 and time.monotonic() < end:
+                s.pump(.05)
+                child, s.status = os.waitpid(pid, os.WNOHANG)
             assert child == pid and os.waitstatus_to_exitcode(s.status) == -signal.SIGKILL
         with editor(root, 'reopen') as s:
             s.send(b'iX')

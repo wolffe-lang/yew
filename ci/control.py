@@ -362,7 +362,8 @@ def release_cases():
     save = [arg for row in save_rows for arg in ("--case", row["name"])]
     base = [sys.executable, "-I", "tools/editing-row", "target/release/yew"]
     names = [r[0] for r in runner["CASES"]] + list(runner["DISK_ROWS"])
-    names.extend((runner["THEME_PICKER_CASE"], runner["TERMINAL_TITLE_CASE"]))
+    names.extend((runner["THEME_PICKER_CASE"], runner["TERMINAL_TITLE_CASE"],
+                  runner["UNNAMED_CASE"]))
     cases = {n: (base + ["--case", n], ()) for n in names}
     cases["save-as-hosted-matrix"] = base + save, ()
     cases["book-recording-hosted-row"] = base + ["--case", "book-recording-own-version"], ("oracle",)

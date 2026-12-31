@@ -132,6 +132,8 @@ tools/check-fletch-goldens target/release/yew   # Fletch: 39 units, stressed and
 python3 -I tools/editing-row target/native/yew # byte-exact editing regressions through a PTY
 python3 -I tests/journal/terminal.py . target/native/yew target/journal-fresh fixed
                                  # PTY checks in a new directory, including crash recovery
+python3 -I tests/journal/unnamed.py target/native/yew target/unnamed-fresh
+                                 # unnamed recovery, ownership, and storage failures through a PTY
 python3 -I tools/terminal-ui-row --self-test
 python3 -I tools/terminal-ui-row --binary target/native/yew --out target/ui-fresh --term xterm-ghostty
                                  # source-free install, syntax cells, menu hover/click and strip motion
@@ -206,6 +208,30 @@ to keep your version. Type the refused key again after you choose. Keeping
 your version does not overwrite the file. Saving still asks first.
 
 ## Crash recovery
+
+### Unnamed buffers
+
+The first edit to an unnamed document starts a private recovery journal in
+`$XDG_STATE_HOME/yew/journal` (by default `~/.local/state/yew/journal`). On the
+next start in the same workspace, yew offers journals from ended sessions,
+newest first. Press `r` to open the recovered text in a new unsaved tab
+without replacing any restored tab, `d` to discard it, or Escape to leave it
+for later. Ctrl-C leaves this and all remaining offers for later. A live or
+suspended editor keeps its journal locked. Over SSH, start yew again on the
+machine where it ran, with the same workspace and state directory.
+
+Saving under a name removes the unnamed journal after the file is saved.
+So does emptying the document or explicitly discarding it. Unlike `:q!` in
+a named file, `:q!` in an unnamed document discards that document's recovery
+journal. Closing the terminal or losing the connection is not a discard.
+
+If yew cannot keep an unnamed journal, it reports why and keeps accepting
+edits. The next undo boundary retries with the current text. Until that
+succeeds, save your work with `:w path` to protect it. A process crash can
+recover the last complete journal records; a power cut may lose records
+that have not synced. `--clean` does not keep or offer unnamed journals.
+
+### Named files
 
 If yew cannot record an edit, it names the file and the reason. Escape
 clears the notice, not the problem. Fix the cause and run `:journal-retry`
