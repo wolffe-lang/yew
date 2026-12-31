@@ -118,6 +118,24 @@ const FILE_MAX: int = 2147483648
 
 const BINARY_SCAN_MAX: int = 8192
 
+// Keep per-turn read buffers below glibc's 128 KiB mmap threshold so chunk
+// reads recycle in the arena without per-turn mmap/munmap page faults.
+const LOAD_CHUNK_MAX: int = 65536
+
+// Files at or above 256 KiB load directly into 64 KiB original-store chunks
+// in parallel, avoiding the flat wolf-level byte copy and scaling across CPUs.
+const LARGE_CHUNKED_MIN: int = 262144
+
+const CHUNK_FLAG_OK: int = 1
+
+const CHUNK_FLAG_FIRST_LF: int = 2
+
+const CHUNK_FLAG_LAST_CR: int = 4
+
+const CHUNK_FLAG_VALID_UTF8: int = 8
+
+const CHUNK_FLAG_SIMPLE_ASCII: int = 16
+
 // Check same-stamp rewrites without reading an unbounded file on idle.
 const DISK_EXACT_MAX: int = 1048576
 
@@ -246,27 +264,63 @@ fn stat_of(w: List[int]) -> Stat {
 }
 
 fn path_stat(path: str) -> Stat {
-    let w = fs_stat(path) else |e| match e {
-        not_found => { return stat_none(true, false) },
-        denied => { return stat_none(false, true) },
-        io => { return stat_none(false, false) },
+    var out = stat_none(false, false)
+    region st_tmp {
+        let w = fs_stat(path) else |e| match e {
+            not_found => {
+                out = stat_none(true, false)
+                List[int]()
+            },
+            denied => {
+                out = stat_none(false, true)
+                List[int]()
+            },
+            io => {
+                out = stat_none(false, false)
+                List[int]()
+            },
+        }
+        if w.len != 0 {
+            out = stat_of(w)
+        }
     }
-    stat_of(w)
+    out
 }
 
 // The identity of the open file, not a second walk of its name (G32).
 fn fd_stat(fd: int) -> Stat {
-    let words = fs_fstat_record(fd) else { return stat_none(false, false) }
-    stat_of(words)
+    var out = stat_none(false, false)
+    region st_tmp {
+        let words = fs_fstat_record(fd) else List[int]()
+        if words.len != 0 {
+            out = stat_of(words)
+        }
+    }
+    out
 }
 
 fn path_lstat(path: str) -> Stat {
-    let w = fs_lstat(path) else |e| match e {
-        not_found => { return stat_none(true, false) },
-        denied => { return stat_none(false, true) },
-        io => { return stat_none(false, false) },
+    var out = stat_none(false, false)
+    region st_tmp {
+        let w = fs_lstat(path) else |e| match e {
+            not_found => {
+                out = stat_none(true, false)
+                List[int]()
+            },
+            denied => {
+                out = stat_none(false, true)
+                List[int]()
+            },
+            io => {
+                out = stat_none(false, false)
+                List[int]()
+            },
+        }
+        if w.len != 0 {
+            out = stat_of(w)
+        }
     }
-    stat_of(w)
+    out
 }
 
 // `unsafe` census: C's `static u64 temp_counter` (`file.c:33`), the
@@ -507,63 +561,53 @@ pub fn resolve_save_target(path: str) -> str ! {none} {
 // `warn_temp_leftovers`, `file.c:254-277`: a crashed save's temporary is
 // reported at the next load of its directory, never deleted.
 fn warn_temp_leftovers(path: str) {
-    let dir = path_dirname(path)
-    let prefix = ".yew-{path_basename(path)}-"
-    let entries = fs_read_dir_entries(dir) else {
-        return
-    }
-    for e in entries {
-        if e.len < 1 + prefix.len {
-            continue
-        }
-        var matches = true
-        var i = 0
-        for b in prefix.bytes() {
-            if e[1 + i] != b {
-                matches = false
-                break
+    region dir_scan {
+        let dir = path_dirname(path)
+        let prefix = ".yew-{path_basename(path)}-"
+        let pbytes = prefix.bytes()
+        let entries = fs_read_dir_entries(dir) else List[List[byte]]()
+        for e in entries {
+            if e.len < 1 + pbytes.len {
+                continue
             }
-            i += 1
-        }
-        if matches {
-            let name = str_from_utf8(e[1..e.len]) else "(not UTF-8)"
-            util.log_warn("save temporary remains: {dir}/{name}")
+            var matches = true
+            var i = 0
+            while i < pbytes.len {
+                if e[1 + i] != pbytes[i] {
+                    matches = false
+                    break
+                }
+                i += 1
+            }
+            if matches {
+                let name = str_from_utf8(e[1..e.len]) else "(not UTF-8)"
+                util.log_warn("save temporary remains: {dir}/{name}")
+            }
         }
     }
 }
 
-// `classify_bytes`, `file.c:130-177`: answers (content_at, simple_ascii).
-fn classify_bytes(bytes: List[byte], mut meta: FileMeta) -> (int, bool) {
+// `classify_bytes`, `file.c:130-177`: binary and BOM are already decided on
+// the 8 KiB head window and any UTF-8 BOM has been stripped from `bytes`;
+// answers `simple_ascii`.
+fn classify_bytes(bytes: List[byte], is_binary: bool, had_bom: bool, mut meta: FileMeta) -> bool {
     let len = bytes.len
-    let binary_len = if len < BINARY_SCAN_MAX then len else BINARY_SCAN_MAX
-    var i = 0
-    meta.binary = false
-    while i < binary_len {
-        if bytes[i] as int == 0 {
-            meta.binary = true
-            break
-        }
-        i += 1
-    }
-    if meta.binary {
+    meta.binary = is_binary
+    meta.had_bom = had_bom
+    if is_binary {
         meta.eol = EOL_LF
         meta.dominant_eol = EOL_LF
         meta.missing_final_nl = len != 0 && bytes[len - 1] as int != 10
-        return (0, false)
-    }
-    var content_at = 0
-    if len >= 3 && bytes[0] as int == 239 && bytes[1] as int == 187 && bytes[2] as int == 191 {
-        meta.had_bom = true
-        content_at = 3
+        return false
     }
     var crlf_count = 0
     var bare_lf_count = 0
-    var at = content_at
+    var at = 0
     while at < len {
         let nl = bytes_find(bytes, 10 as byte, at) else {
             break
         }
-        if nl != content_at && bytes[nl - 1] as int == 13 {
+        if nl != 0 && bytes[nl - 1] as int == 13 {
             crlf_count += 1
         } else {
             bare_lf_count += 1
@@ -578,10 +622,10 @@ fn classify_bytes(bytes: List[byte], mut meta: FileMeta) -> (int, bool) {
     } else {
         meta.eol = meta.dominant_eol
     }
-    let (valid_end, simple) = unicode.utf8_validate_simple(bytes, content_at, len)
+    let (valid_end, simple) = unicode.utf8_validate_simple(bytes, 0, len)
     meta.had_invalid_utf8 = valid_end != len
-    meta.missing_final_nl = len != content_at && bytes[len - 1] as int != 10
-    (content_at, simple)
+    meta.missing_final_nl = len != 0 && bytes[len - 1] as int != 10
+    simple
 }
 
 fn meta_accept_stat(mut meta: FileMeta, st: Stat) {
@@ -606,6 +650,531 @@ fn same_file_state(a: Stat, b: Stat) -> bool {
         a.mtime_ns == b.mtime_ns
 }
 
+struct LoadChunkJob {
+    off: int,
+    len: int,
+}
+
+fn scan_chunk_simple_ascii(c: List[byte]) -> (bool, bool) {
+    var hi: wrapping[u8] = 0
+    var bad: wrapping[u8] = 0
+    for b in c {
+        let v: wrapping[u8] = b as int as wrapping[u8]
+        hi = hi | v
+        let off: wrapping[u8] = v - 32
+        let is_bad: wrapping[u8] = if off >= 95 && v != 10 then 1 else 0
+        bad = bad | is_bad
+    }
+    (hi < 128, bad == 0)
+}
+
+fn scan_chunk_crlf(c: List[byte]) -> int {
+    var prev: wrapping[u8] = 0
+    var crlfs: wrapping[u16] = 0
+    for b in c {
+        let v: wrapping[u8] = b as int as wrapping[u8]
+        let hit: wrapping[u16] = if prev == 13 && v == 10 then 1 else 0
+        crlfs = crlfs + hit
+        prev = v
+    }
+    crlfs as int
+}
+
+fn count_chunk_crlf_sparse(c: List[byte]) -> int {
+    let n = c.len
+    var cnt = 0
+    var pos = 0
+    loop {
+        let cr = bytes_find(c, 13 as byte, pos) else { break }
+        if cr + 1 < n && c[cr + 1] == 10 as byte {
+            cnt += 1
+        }
+        pos = cr + 1
+    }
+    cnt
+}
+
+fn utf8_lead_len(b: int) -> int {
+    if b >= 194 && b <= 223 { return 2 }
+    if b >= 224 && b <= 239 { return 3 }
+    if b >= 240 && b <= 244 { return 4 }
+    0
+}
+
+fn pack_seam_bytes(c: List[byte], lo: int, hi: int) -> int {
+    let n = hi - lo
+    var packed = n << 24
+    if n >= 1 { packed = packed | c[lo] as int << 16 }
+    if n >= 2 { packed = packed | c[lo + 1] as int << 8 }
+    if n >= 3 { packed = packed | c[lo + 2] as int }
+    packed
+}
+
+fn append_packed_seam(mut out: List[byte], packed: int) {
+    let n = packed >> 24 & 3
+    if n >= 1 { (mut out).push((packed >> 16 & 255) as byte) }
+    if n >= 2 { (mut out).push((packed >> 8 & 255) as byte) }
+    if n >= 3 { (mut out).push((packed & 255) as byte) }
+}
+
+// Validate UTF-8 inside one chunk, extracting <=3 leading continuation bytes
+// and <=3 trailing incomplete sequence bytes for cross-chunk seam validation.
+// Temporarily zeroes the <=6 seam bytes in-place to avoid slicing/copying `c`.
+fn validate_chunk_utf8(mut c: List[byte]) -> (bool, int, int) {
+    let n = c.len
+    if n == 0 { return (true, 0, 0) }
+    let head_na = c[0] as int >= 128
+    let tail_na = c[n - 1] as int >= 128
+    if !head_na && !tail_na {
+        var ok = true
+        region u {
+            let _ = str_from_utf8(c) else {
+                ok = false
+                ""
+            }
+        }
+        return (ok, 0, 0)
+    }
+    var lo = 0
+    while lo < n && lo < 3 && c[lo] as int & 192 == 128 {
+        lo += 1
+    }
+    var hi = n
+    if tail_na && n > lo {
+        var p = n - 1
+        var back = 0
+        while p > lo && back < 2 && c[p] as int & 192 == 128 {
+            p -= 1
+            back += 1
+        }
+        let b = c[p] as int
+        let need = utf8_lead_len(b)
+        let avail = n - p
+        if need > avail {
+            hi = p
+        }
+    }
+    let seam_head = if lo != 0 then pack_seam_bytes(c, 0, lo) else 0
+    let seam_tail = if hi < n then pack_seam_bytes(c, hi, n) else 0
+    var ok = true
+    if lo == 0 && hi == n {
+        region u {
+            let _ = str_from_utf8(c) else {
+                ok = false
+                ""
+            }
+        }
+    } else if lo < hi {
+        var h0 = 0 as byte
+        var h1 = 0 as byte
+        var h2 = 0 as byte
+        if lo >= 1 {
+            h0 = c[0]
+            c[0] = 0 as byte
+        }
+        if lo >= 2 {
+            h1 = c[1]
+            c[1] = 0 as byte
+        }
+        if lo >= 3 {
+            h2 = c[2]
+            c[2] = 0 as byte
+        }
+        var t0 = 0 as byte
+        var t1 = 0 as byte
+        var t2 = 0 as byte
+        let tn = n - hi
+        if tn >= 1 {
+            t0 = c[hi]
+            c[hi] = 0 as byte
+        }
+        if tn >= 2 {
+            t1 = c[hi + 1]
+            c[hi + 1] = 0 as byte
+        }
+        if tn >= 3 {
+            t2 = c[hi + 2]
+            c[hi + 2] = 0 as byte
+        }
+        region u {
+            let _ = str_from_utf8(c) else {
+                ok = false
+                ""
+            }
+        }
+        if lo >= 1 { c[0] = h0 }
+        if lo >= 2 { c[1] = h1 }
+        if lo >= 3 { c[2] = h2 }
+        if tn >= 1 { c[hi] = t0 }
+        if tn >= 2 { c[hi + 1] = t1 }
+        if tn >= 3 { c[hi + 2] = t2 }
+    }
+    (ok, seam_head, seam_tail)
+}
+
+fn read_exact_at(fd: int, off: int, want: int) -> (bool, List[byte]) {
+    let first = fs_read_at(fd, off, want) else |_| {
+        return (false, List[byte]())
+    }
+    if first.len == want {
+        return (true, first)
+    }
+    if first.len == 0 {
+        return (false, List[byte]())
+    }
+    var buf = List[byte]()
+    (mut buf).reserve(want)
+    for b in first { (mut buf).push(b) }
+    while buf.len < want {
+        var got_len = 0
+        var hit_err = false
+        region part {
+            let more = fs_read_at(fd, off + buf.len, want - buf.len) else |_| {
+                hit_err = true
+                List[byte]()
+            }
+            got_len = more.len
+            for b in more { (mut buf).push(b) }
+        }
+        if hit_err || got_len == 0 {
+            return (false, List[byte]())
+        }
+    }
+    (true, buf)
+}
+
+// Pack 4 x u16 cumulative block LF counts per int (`lf_c < n <= 65536`, so
+// every count fits in 0..65535). Cuts OrigChunk.lfs 4x (33 ints = 4 cache
+// lines per 64 KiB chunk).
+fn build_chunk_lfs(got: List[byte], lf_c: int) -> List[int] {
+    let n = got.len
+    if lf_c == 0 || lf_c == n {
+        return List[int]()
+    }
+    let nblk = n + ORIG_LF_STRIDE - 1 >> ORIG_LF_SHIFT
+    let nwords = nblk + 4 >> 2
+    var blks = List[int]()
+    (mut blks).reserve(nwords)
+    var word: wrapping[u64] = 0
+    var lane = 1
+    if lf_c * 16 < n {
+        var blk = 0
+        var total = 0
+        var pos = 0
+        loop {
+            let nl = bytes_find(got, 10 as byte, pos) else { break }
+            let b = nl >> ORIG_LF_SHIFT
+            while blk < b {
+                word = word | total as wrapping[u64] << (lane << 4) as wrapping[u64]
+                lane += 1
+                if lane == 4 {
+                    (mut blks).push(word as int)
+                    word = 0
+                    lane = 0
+                }
+                blk += 1
+            }
+            total += 1
+            pos = nl + 1
+        }
+        while blk < nblk {
+            word = word | total as wrapping[u64] << (lane << 4) as wrapping[u64]
+            lane += 1
+            if lane == 4 {
+                (mut blks).push(word as int)
+                word = 0
+                lane = 0
+            }
+            blk += 1
+        }
+        if lane != 0 {
+            (mut blks).push(word as int)
+        }
+        return blks
+    }
+    var total = 0
+    var at = 0
+    while at < n {
+        let stop = if n - at > ORIG_LF_STRIDE then at + ORIG_LF_STRIDE else n
+        var i = at
+        while i < stop {
+            if got[i] as int == 10 {
+                total += 1
+            }
+            i += 1
+        }
+        word = word | total as wrapping[u64] << (lane << 4) as wrapping[u64]
+        lane += 1
+        if lane == 4 {
+            (mut blks).push(word as int)
+            word = 0
+            lane = 0
+        }
+        at = stop
+    }
+    if lane != 0 {
+        (mut blks).push(word as int)
+    }
+    blks
+}
+
+fn load_orig_chunk(fd: int, off: int, want: int, is_binary: bool, need_utf8: bool) -> OrigChunk {
+    var (ok, got) = read_exact_at(fd, off, want)
+    if !ok || got.len != want {
+        return OrigChunk {
+            bytes: List[byte](),
+            lfs: List[int](),
+            lf_count: 0,
+            crlf_count: 0,
+            flags: 0,
+            seam_head: 0,
+            seam_tail: 0,
+        }
+    }
+    let n = got.len
+    let lf_c = bytes_count(got, 10 as byte)
+    let blks = build_chunk_lfs(got, lf_c)
+    let last_b = got[n - 1] as int
+    var flags = CHUNK_FLAG_OK | last_b << 8
+    if got[0] as int == 10 { flags = flags | CHUNK_FLAG_FIRST_LF }
+    if last_b == 13 { flags = flags | CHUNK_FLAG_LAST_CR }
+    if is_binary {
+        return OrigChunk {
+            bytes: got,
+            lfs: blks,
+            lf_count: lf_c,
+            crlf_count: 0,
+            flags: flags,
+            seam_head: 0,
+            seam_tail: 0,
+        }
+    }
+    if lf_c == n {
+        return OrigChunk {
+            bytes: got,
+            lfs: blks,
+            lf_count: lf_c,
+            crlf_count: 0,
+            flags: flags | CHUNK_FLAG_VALID_UTF8 | CHUNK_FLAG_SIMPLE_ASCII,
+            seam_head: 0,
+            seam_tail: 0,
+        }
+    }
+    let (is_ascii, simple) = scan_chunk_simple_ascii(got)
+    var crlfs = 0
+    if !simple {
+        let cr_c = bytes_count(got, 13 as byte)
+        if cr_c != 0 {
+            crlfs = if cr_c * 32 < n then count_chunk_crlf_sparse(got) else scan_chunk_crlf(got)
+        }
+    }
+    var valid_utf8 = is_ascii
+    var seam_head = 0
+    var seam_tail = 0
+    if !is_ascii && need_utf8 {
+        let (uok, sh, st) = validate_chunk_utf8(mut got)
+        valid_utf8 = uok
+        seam_head = sh
+        seam_tail = st
+    }
+    if valid_utf8 { flags = flags | CHUNK_FLAG_VALID_UTF8 }
+    if simple { flags = flags | CHUNK_FLAG_SIMPLE_ASCII }
+    OrigChunk {
+        bytes: got,
+        lfs: blks,
+        lf_count: lf_c,
+        crlf_count: crlfs,
+        flags: flags,
+        seam_head: seam_head,
+        seam_tail: seam_tail,
+    }
+}
+
+fn load_large_chunked(fd: int, path: str, st: Stat, take meta_in: FileMeta) -> (
+    int,
+    TextBuf,
+    FileMeta,
+) {
+    var meta = meta_in
+    var is_binary = false
+    var had_bom = false
+    var head_ok = true
+    var need_utf8 = true
+    region head_buf {
+        let (ok, head) = read_exact_at(fd, 0, BINARY_SCAN_MAX)
+        if !ok {
+            head_ok = false
+        } else {
+            is_binary = (bytes_find(head, 0 as byte, 0) else -1) >= 0
+            had_bom = !is_binary &&
+                head.len >= 3 &&
+                head[0] as int == 239 &&
+                head[1] as int == 187 &&
+                head[2] as int == 191
+            if is_binary {
+                need_utf8 = false
+            } else {
+                let bom_skip = if had_bom then 3 else 0
+                var sub = head[bom_skip..head.len]
+                let (uok, _, _) = validate_chunk_utf8(mut sub)
+                if !uok {
+                    need_utf8 = false
+                }
+            }
+        }
+    }
+    if !head_ok {
+        fs_close(fd) else {}
+        return (LOAD_IO, textbuf_new(), meta)
+    }
+    let bom_skip = if had_bom then 3 else 0
+    let final_len = st.size - bom_skip
+    let n_chunks = (final_len + ORIG_CHUNK_SIZE - 1) / ORIG_CHUNK_SIZE
+    var jobs = List[LoadChunkJob]()
+    (mut jobs).reserve(n_chunks)
+    var pos = bom_skip
+    while pos < st.size {
+        let rem = st.size - pos
+        let len = if rem > ORIG_CHUNK_SIZE then ORIG_CHUNK_SIZE else rem
+        (mut jobs).push(LoadChunkJob { off: pos, len: len })
+        pos += len
+    }
+    let chunks = jobs.par(fn(j: LoadChunkJob) {
+        load_orig_chunk(fd, j.off, j.len, is_binary, need_utf8)
+    })
+    var grew = false
+    var probe_io = false
+    region probe {
+        let extra = fs_read_at(fd, st.size, 1) else |e| match e {
+            eof => List[byte](),
+            invalid => {
+                probe_io = true
+                List[byte]()
+            },
+            unseekable => {
+                probe_io = true
+                List[byte]()
+            },
+            io => {
+                probe_io = true
+                List[byte]()
+            },
+        }
+        if extra.len != 0 {
+            grew = true
+        }
+    }
+    let after = fd_stat(fd)
+    var close_ok = true
+    fs_close(fd) else {
+        close_ok = false
+    }
+    let after_path = path_stat(path)
+    var read_ok = chunks.len == n_chunks
+    var got_total = 0
+    if read_ok {
+        var ci = 0
+        while ci < chunks.len {
+            if chunks[ci].flags & CHUNK_FLAG_OK == 0 {
+                read_ok = false
+                break
+            }
+            got_total += chunks[ci].bytes.len
+            ci += 1
+        }
+    }
+    if grew ||
+        probe_io ||
+        !close_ok ||
+        !read_ok ||
+        got_total != final_len ||
+        !after.ok ||
+        !same_file_state(st, after) ||
+        !after_path.ok ||
+        !same_file_state(st, after_path) {
+        return (LOAD_IO, textbuf_new(), meta)
+    }
+    if st.size > FILE_NORMAL_MAX {
+        util.log_info("loading large file: {st.size} bytes")
+    }
+    meta_accept_stat(mut meta, st)
+    meta.realpath = file_realpath(path) else path
+    meta.has_realpath = true
+    meta.binary = is_binary
+    meta.had_bom = had_bom
+    var chunk_lf_base = List[int]()
+    (mut chunk_lf_base).reserve(chunks.len + 1)
+    (mut chunk_lf_base).push(0)
+    var tot_lf = 0
+    var tot_crlf = 0
+    var prev_cr = false
+    var valid_utf8 = need_utf8
+    var simple_ascii = !is_binary
+    var pending_tail = 0
+    var last_byte = 0
+    var ci = 0
+    while ci < chunks.len {
+        let fl = chunks[ci].flags
+        tot_lf += chunks[ci].lf_count
+        (mut chunk_lf_base).push(tot_lf)
+        last_byte = fl >> 8 & 255
+        if !is_binary {
+            if prev_cr && fl & CHUNK_FLAG_FIRST_LF != 0 {
+                tot_crlf += 1
+            }
+            tot_crlf += chunks[ci].crlf_count
+            prev_cr = fl & CHUNK_FLAG_LAST_CR != 0
+            if fl & CHUNK_FLAG_SIMPLE_ASCII == 0 {
+                simple_ascii = false
+            }
+            if valid_utf8 {
+                if fl & CHUNK_FLAG_VALID_UTF8 == 0 {
+                    valid_utf8 = false
+                } else {
+                    let sh = chunks[ci].seam_head
+                    if pending_tail != 0 || sh != 0 {
+                        region seam_chk {
+                            var seam = List[byte]()
+                            append_packed_seam(mut seam, pending_tail)
+                            append_packed_seam(mut seam, sh)
+                            let _ = str_from_utf8(seam) else {
+                                valid_utf8 = false
+                                ""
+                            }
+                        }
+                    }
+                    pending_tail = chunks[ci].seam_tail
+                }
+            }
+        }
+        ci += 1
+    }
+    if valid_utf8 && pending_tail != 0 {
+        valid_utf8 = false
+    }
+    if is_binary {
+        meta.eol = EOL_LF
+        meta.dominant_eol = EOL_LF
+        meta.missing_final_nl = final_len != 0 && last_byte != 10
+        simple_ascii = false
+    } else {
+        let bare_lf = tot_lf - tot_crlf
+        meta.crlf_count = tot_crlf
+        meta.lf_count = bare_lf
+        meta.dominant_eol = if tot_crlf > bare_lf then EOL_CRLF else EOL_LF
+        if tot_crlf != 0 && bare_lf != 0 {
+            meta.eol = EOL_MIXED
+        } else {
+            meta.eol = meta.dominant_eol
+        }
+        meta.had_invalid_utf8 = !valid_utf8
+        meta.missing_final_nl = final_len != 0 && last_byte != 10
+    }
+    var tb = textbuf_from_orig_chunks(take chunks, take chunk_lf_base, final_len, simple_ascii)
+    filemeta_snapshot_set(mut meta, mut tb)
+    (LOAD_OK, tb, meta)
+}
+
 /// Load `path` (`yew_file_load`, `file.c:333-433`): the buffer and its
 /// metadata. A missing file answers `LOAD_ENOENT` with an empty new
 /// buffer and the realpath it will be saved at.
@@ -625,9 +1194,8 @@ pub fn file_load(path: str) -> (int, TextBuf, FileMeta) {
     } else if !link_st.missing {
         return (if link_st.denied then LOAD_EACCES else LOAD_IO, textbuf_new(), meta)
     }
-    let st = path_stat(path)
-    if !st.ok {
-        if st.missing {
+    let fd = fs_open_mode(path, 5) else |e| match e {
+        not_found => {
             var tb = textbuf_new()
             if meta.via_symlink {
                 let r = resolve_save_target(path) else {
@@ -641,39 +1209,146 @@ pub fn file_load(path: str) -> (int, TextBuf, FileMeta) {
             meta.mode = 438
             filemeta_snapshot_set(mut meta, mut tb)
             return (LOAD_ENOENT, tb, meta)
-        }
-        return (if st.denied then LOAD_EACCES else LOAD_IO, textbuf_new(), meta)
+        },
+        denied => { return (LOAD_EACCES, textbuf_new(), meta) },
+        exists => { return (LOAD_IO, textbuf_new(), meta) },
+        invalid => { return (LOAD_IO, textbuf_new(), meta) },
+        io => { return (LOAD_IO, textbuf_new(), meta) },
+    }
+    let st = fd_stat(fd)
+    if !st.ok {
+        fs_close(fd) else {}
+        return (LOAD_IO, textbuf_new(), meta)
     }
     if st.kind == KIND_DIR {
+        fs_close(fd) else {}
         return (LOAD_EISDIR, textbuf_new(), meta)
     }
     if st.kind != KIND_FILE {
+        fs_close(fd) else {}
         return (LOAD_IO, textbuf_new(), meta)
     }
     if st.size < 0 || st.size > FILE_MAX {
+        fs_close(fd) else {}
         return (LOAD_TOO_LARGE, textbuf_new(), meta)
     }
-    let bytes = fs_read_bytes(path) else |e| match e {
-        denied => { return (LOAD_EACCES, textbuf_new(), meta) },
-        not_found => { return (LOAD_IO, textbuf_new(), meta) },
-        io => { return (LOAD_IO, textbuf_new(), meta) },
+    if st.size >= LARGE_CHUNKED_MIN {
+        return load_large_chunked(fd, path, st, take meta)
     }
-    let after = path_stat(path)
-    if bytes.len != st.size || !after.ok || !same_file_state(st, after) {
+    // Read the first <= 8 KiB in a scratch region to detect binary NUL and
+    // any leading UTF-8 BOM before reserving the single final byte buffer.
+    var bytes = List[byte]()
+    var is_binary = false
+    var had_bom = false
+    var total_read = 0
+    var head_ok = true
+    let head_want = if st.size < BINARY_SCAN_MAX then st.size else BINARY_SCAN_MAX
+    if head_want > 0 {
+        region head_buf {
+            var head = List[byte]()
+            (mut head).reserve(head_want)
+            while total_read < head_want {
+                var got_len = 0
+                var hit_err = false
+                region chunk {
+                    let got = fs_read_chunk(fd, head_want - total_read) else |_| {
+                        hit_err = true
+                        List[byte]()
+                    }
+                    got_len = got.len
+                    for b in got {
+                        (mut head).push(b)
+                    }
+                }
+                if hit_err || got_len == 0 {
+                    head_ok = false
+                    break
+                }
+                total_read += got_len
+            }
+            if head_ok {
+                is_binary = (bytes_find(head, 0 as byte, 0) else -1) >= 0
+                had_bom = !is_binary &&
+                    head.len >= 3 &&
+                    head[0] as int == 239 &&
+                    head[1] as int == 187 &&
+                    head[2] as int == 191
+                let bom_skip = if had_bom then 3 else 0
+                let final_len = st.size - bom_skip
+                if final_len > 0 {
+                    (mut bytes).reserve(final_len)
+                }
+                var hi = bom_skip
+                while hi < head.len {
+                    (mut bytes).push(head[hi])
+                    hi += 1
+                }
+            }
+        }
+    }
+    if !head_ok {
+        fs_close(fd) else {}
         return (LOAD_IO, textbuf_new(), meta)
     }
-    if bytes.len > FILE_NORMAL_MAX {
-        util.log_info("loading large file: {bytes.len} bytes")
+    while total_read < st.size {
+        let rem = st.size - total_read
+        let ask = if rem > LOAD_CHUNK_MAX then LOAD_CHUNK_MAX else rem
+        var got_len = 0
+        var hit_err = false
+        region chunk {
+            let got = fs_read_chunk(fd, ask) else |_| {
+                hit_err = true
+                List[byte]()
+            }
+            got_len = got.len
+            for b in got {
+                (mut bytes).push(b)
+            }
+        }
+        if hit_err || got_len == 0 {
+            fs_close(fd) else {}
+            return (LOAD_IO, textbuf_new(), meta)
+        }
+        total_read += got_len
+    }
+    var grew = false
+    var probe_io = false
+    region probe {
+        let extra = fs_read_chunk(fd, 1) else |e| match e {
+            eof => List[byte](),
+            io => {
+                probe_io = true
+                List[byte]()
+            },
+        }
+        if extra.len != 0 {
+            grew = true
+        }
+    }
+    let after = fd_stat(fd)
+    var close_ok = true
+    fs_close(fd) else {
+        close_ok = false
+    }
+    let after_path = path_stat(path)
+    if grew ||
+        probe_io ||
+        !close_ok ||
+        total_read != st.size ||
+        !after.ok ||
+        !same_file_state(st, after) ||
+        !after_path.ok ||
+        !same_file_state(st, after_path) {
+        return (LOAD_IO, textbuf_new(), meta)
+    }
+    if st.size > FILE_NORMAL_MAX {
+        util.log_info("loading large file: {st.size} bytes")
     }
     meta_accept_stat(mut meta, st)
     meta.realpath = file_realpath(path) else path
     meta.has_realpath = true
-    let (content_at, simple) = classify_bytes(bytes, mut meta)
-    var tb = if content_at == 0 {
-        textbuf_from_owned_bytes_simple(take bytes, simple)
-    } else {
-        textbuf_from_owned_bytes_simple(take bytes[content_at..bytes.len], simple)
-    }
+    let simple = classify_bytes(bytes, is_binary, had_bom, mut meta)
+    var tb = textbuf_from_owned_bytes_simple(take bytes, simple)
     filemeta_snapshot_set(mut meta, mut tb)
     (LOAD_OK, tb, meta)
 }
@@ -722,17 +1397,31 @@ fn write_text(fd: int, tb: TextBuf, had_bom: bool) -> bool {
         }
         var at = c.at
         let end = c.at + c.len
-        while at < end {
-            let stop = if end - at > WRITE_SLICE then at + WRITE_SLICE else end
-            let ok = if c.src == STORE_ORIG {
-                write_full(fd, tb.orig.bytes, at, stop)
-            } else {
-                write_full(fd, tb.add.bytes, at, stop)
+        if c.src == STORE_ORIG && tb.orig.chunked {
+            while at < end {
+                let ci = at >> ORIG_CHUNK_SHIFT
+                let c_lo = at & ORIG_CHUNK_MASK
+                let clen = tb.orig.chunks[ci].bytes.len
+                let rem = end - at
+                let step = if rem < clen - c_lo then rem else clen - c_lo
+                if !write_full(fd, tb.orig.chunks[ci].bytes, c_lo, c_lo + step) {
+                    return false
+                }
+                at += step
             }
-            if !ok {
-                return false
+        } else {
+            while at < end {
+                let stop = if end - at > WRITE_SLICE then at + WRITE_SLICE else end
+                let ok = if c.src == STORE_ORIG {
+                    write_full(fd, tb.orig.bytes, at, stop)
+                } else {
+                    write_full(fd, tb.add.bytes, at, stop)
+                }
+                if !ok {
+                    return false
+                }
+                at = stop
             }
-            at = stop
         }
         if !textiter_advance(mut it, tb) {
             break
@@ -800,13 +1489,30 @@ fn content_matches_disk(meta: FileMeta, tb: TextBuf, path: str, before: Stat, fo
                 ok = false
                 break
             }
-            let (m, e) = if c.src == STORE_ORIG {
-                read_matches(fd, tb.orig.bytes, c.at, c.at + c.len)
+            if c.src == STORE_ORIG && tb.orig.chunked {
+                var at = c.at
+                let end = c.at + c.len
+                while at < end {
+                    let ci = at >> ORIG_CHUNK_SHIFT
+                    let c_lo = at & ORIG_CHUNK_MASK
+                    let clen = tb.orig.chunks[ci].bytes.len
+                    let rem = end - at
+                    let step = if rem < clen - c_lo then rem else clen - c_lo
+                    let (m, e) = read_matches(fd, tb.orig.chunks[ci].bytes, c_lo, c_lo + step)
+                    ok = m
+                    io_error = e
+                    if !ok { break }
+                    at += step
+                }
             } else {
-                read_matches(fd, tb.add.bytes, c.at, c.at + c.len)
+                let (m, e) = if c.src == STORE_ORIG {
+                    read_matches(fd, tb.orig.bytes, c.at, c.at + c.len)
+                } else {
+                    read_matches(fd, tb.add.bytes, c.at, c.at + c.len)
+                }
+                ok = m
+                io_error = e
             }
-            ok = m
-            io_error = e
             if !ok || !textiter_advance(mut it, tb) {
                 break
             }
@@ -1555,6 +2261,15 @@ pub fn file_move_aside(from: str, to: str) -> int {
         return SAVE_IO
     }
     SAVE_OK
+}
+
+/// Device and inode of an existing path (`(false, 0, 0)` when absent).
+pub fn file_stat_id(path: str) -> (bool, int, int) {
+    let s = path_stat(path)
+    if !s.ok {
+        return (false, 0, 0)
+    }
+    (true, s.dev, s.ino)
 }
 
 /// Two existing paths name one file (`yew_file_same_identity`).
