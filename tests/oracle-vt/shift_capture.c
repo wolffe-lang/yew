@@ -1,4 +1,4 @@
-/* Non-visual Shift-capture rows for the digest-pinned copied test VT.
+/* Non-visual Shift-capture and window-title rows for the digest-pinned copied test VT.
  * This is test code only; neither the C editor nor any golden is changed. */
 #include "vt.h"
 
@@ -82,6 +82,64 @@ static bool rejects_other_forms(void)
     return ok;
 }
 
+/* A title (OSC 2, ended by BEL) changes nothing on the screen, at the start of
+ * a frame, inside one and in the text before the alternate screen. */
+static bool title_is_invisible(void)
+{
+    VtScreen v;
+    VtCell before[8];
+    char longest[4u + 128u + 2u];
+    u32 modes;
+    bool ok;
+    memcpy(longest, "\x1b]2;", 4u);
+    memset(longest + 4, 'a', 128u);
+    memcpy(longest + 4 + 128, "\x07", 2u);
+    vt_init(&v, 2, 4);
+    feed(&v, "\x1b]2;yew\x07\x1b[?1049hA");
+    memcpy(before, v.cells, sizeof(before));
+    modes = v.modes;
+    feed(&v, "\x1b]2;a.txt *\x07");
+    feed(&v, "\x1b[?2026h\x1b]2;north/\xc3\xa9.txt\x07\x1b[?2026l");
+    feed(&v, longest);
+    feed(&v, "\x1b]2;\x07");
+    ok = v.nerrors == 0u && v.modes == modes && v.cur_r == 0 && v.cur_c == 1 &&
+         memcmp(before, v.cells, sizeof(before)) == 0;
+    feed(&v, "B");
+    ok = ok && v.nerrors == 0u && v.cur_c == 2;
+    vt_free(&v);
+    return ok;
+}
+
+static bool rejects_other_titles(void)
+{
+    static const char *const bad[] = {
+        "\x1b]0;yew\x07", "\x1b]1;yew\x07", "\x1b]21;yew\x07", "\x1b]2yew\x07",
+        "\x1b]2;a\nb\x07", "\x1b]2;a\x7f\x07", "\x1b]2;a\x1b[2Jb\x07",
+        "\x1b]2;yew\x1b\\"
+    };
+    char longer[4u + 129u + 2u];
+    size_t i;
+    bool ok = true;
+    memcpy(longer, "\x1b]2;", 4u);
+    memset(longer + 4, 'a', 129u);
+    memcpy(longer + 4 + 129, "\x07", 2u);
+    for (i = 0u; i <= sizeof(bad) / sizeof(bad[0]); i++) {
+        bool last = i == sizeof(bad) / sizeof(bad[0]);
+        VtScreen v;
+        vt_init(&v, 2, 4);
+        /* Text after it, so that a form without an end is seen as well. */
+        feed(&v, "\x1b[?1049h");
+        feed(&v, last ? longer : bad[i]);
+        feed(&v, "\x1b[0m");
+        if (v.nerrors == 0u) {
+            fprintf(stderr, "unexpected acceptance at title case %zu\n", i);
+            ok = false;
+        }
+        vt_free(&v);
+    }
+    return ok;
+}
+
 static int captured_startup(const char *path)
 {
     VtScreen v;
@@ -131,5 +189,7 @@ int main(int argc, char **argv)
     failures = row("startup-shift-capture-and-restore", startup_restore());
     failures += row("detect-shift-setup-order", observes_bad_order());
     failures += row("reject-other-shift-forms", rejects_other_forms());
+    failures += row("title-is-invisible", title_is_invisible());
+    failures += row("reject-other-title-forms", rejects_other_titles());
     return failures == 0 ? 0 : 1;
 }

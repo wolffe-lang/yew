@@ -193,6 +193,12 @@ class HarnessChain(unittest.TestCase):
         self.assertEqual(last['applies_after'], 'exit-keys.json')
         self.assertNotIn('applies_after', json.loads(module.HARNESS_CHAIN[0].read_text()))
 
+    def test_the_tool_lists_the_vt_specs_in_order(self):
+        self.assertEqual([p.name for p in module.VT_CHAIN], ['shift-capture.json', 'title.json'])
+        self.assertNotIn('applies_after', json.loads(module.VT_CHAIN[0].read_text()))
+        self.assertEqual(json.loads(module.VT_CHAIN[1].read_text())['applies_after'], 'shift-capture.json')
+
+
 class CheckedInSpecs(unittest.TestCase):
     """The checked-in specifications, as tools/oracle-vt.py applies them."""
 
@@ -257,6 +263,15 @@ class CheckedInSpecs(unittest.TestCase):
         self.assertIn("keys != NULL && keys[0] != '\\0'", text)
         self.assertIn('(c != exit_keys_ctx || c->pty.pid != exit_keys_pid)', text)
         self.assertNotIn('unsetenv', text)
+
+    def test_the_title_edit_adds_one_branch_and_two_counters(self):
+        for change in self.load(module.TITLE_SPEC)['files'].values():
+            old, new = change['old'], change['new']
+            self.assertEqual(new[-len(old):], old)
+            text = '\n'.join(new)
+            self.assertEqual(text.count('('), text.count(')'))
+            self.assertNotIn('cells', text)
+            self.assertNotIn('cur_', text)
 
     def test_context_gesture_changes_only_the_two_pinned_reports(self):
         change = self.load(module.HARNESS_CTRL_MENU_SPEC)['files']['tests/pty/harness.c']

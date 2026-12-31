@@ -2,8 +2,9 @@
 """Apply the pinned adaptations to the copied oracle's test harness.
 
 Two adaptations, each checked-in literal edit specifications:
-  - the non-visual protocol extension of the test VT: tests/pty/vt.{c,h}
-    (tests/oracle-vt/shift-capture.json), pins in target/oracle/vt.sha256;
+  - the non-visual protocol extensions of the test VT: tests/pty/vt.{c,h}
+    (VT_CHAIN: the Shift capture, then the window title; specifications in
+    tests/oracle-vt/), pins in target/oracle/vt.sha256;
   - the harness (HARNESS_CHAIN): the read after the reap (yew#124), the
     approved exit keys, and the modifier change for one context-menu case;
     specifications in tests/oracle-harness/, pins in target/oracle/harness.sha256.
@@ -28,6 +29,9 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 FILES = frozenset(('tests/pty/vt.c', 'tests/pty/vt.h'))
 SPEC = ROOT/'tests/oracle-vt/shift-capture.json'
+TITLE_SPEC = ROOT/'tests/oracle-vt/title.json'
+# The test VT's specifications in the order they apply.
+VT_CHAIN = (SPEC, TITLE_SPEC)
 HARNESS_FILES = frozenset(('tests/pty/harness.c',))
 HARNESS_SPEC = ROOT/'tests/oracle-harness/restore-after-reap.json'
 HARNESS_EXIT_SPEC = ROOT/'tests/oracle-harness/exit-keys.json'
@@ -38,7 +42,7 @@ HARNESS_CHAIN = (HARNESS_SPEC, HARNESS_EXIT_SPEC, HARNESS_CTRL_MENU_SPEC)
 # (specs in order, the files they may change, the pin file, what the refusal
 # names)
 ADAPTATIONS = (
-    ((SPEC,), FILES, 'vt.sha256', 'the two oracle test-VT files'),
+    (VT_CHAIN, FILES, 'vt.sha256', 'the two oracle test-VT files'),
     (HARNESS_CHAIN, HARNESS_FILES, 'harness.sha256', 'the oracle harness file'),
 )
 

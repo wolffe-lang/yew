@@ -5,6 +5,10 @@ reference test VT predates that non-visual protocol, so its copied test
 implementation is adapted before running the original golden suite. The C
 editor and all original goldens are unchanged.
 
+The editor also sets the window title (OSC 2). `title.json` teaches the copied
+terminal that sequence. It applies after `shift-capture.json` and pins that
+one's output.
+
 `shift-capture.json` pins the reference revision and SHA256 of both original
 files. Each literal context must match once. `tools/oracle-vt.py` permits only
 `tests/pty/vt.c` and `tests/pty/vt.h` beneath this checkout's copied oracle,
@@ -43,6 +47,10 @@ setup or active resets after mouse teardown. Repeated resets after capture
 was already disabled are idempotent. These fields are not added to golden
 snapshots.
 
+`ESC ] 2 ; TEXT BEL` is accepted with at most 128 bytes of text and no control
+byte in it. It is counted and changes nothing else. Other OSC numbers with a
+BEL, a longer title, and a title ended by `ESC \` still reach `unknown()`.
+
 ## Executable rows
 
 On an approved build slot:
@@ -54,7 +62,8 @@ python3 -I tools/oracle-vt-check.py --cc clang --capture /path/to/editor-full.bi
 
 The checker compiles only the small test-VT program and its dependencies.
 Rows check startup/reset acceptance, unchanged visual state, detection of bad
-setup/restore order, and twelve rejected forms. Inputs are split at every byte.
+setup/restore order, twelve rejected forms, a title that changes nothing on
+the screen, and nine rejected titles. Inputs are split at every byte.
 `--capture` additionally feeds a real editor output transcript and requires
 requests and resets, correct ordering, no parser errors and capture disabled
 at the end. Use raw editor output, not an input census. A capture is bounded

@@ -5,6 +5,15 @@ The format follows Keep a Changelog; the port has no release yet.
 
 ## Unreleased
 
+### The terminal's title names the focused file (2026-12-31)
+
+- The window title shows the name on the buffer line, with ` *` after it while
+  the buffer has unsaved changes, and `yew` for a buffer without a name. It is
+  sent only when it changes, cleared on suspend and exit, and never sent to a
+  dumb terminal. Control characters in a file name are replaced.
+- The copied test terminal takes the title as a sequence that changes nothing
+  on the screen (`tests/oracle-vt/title.json`), so C yew's cases run on it.
+
 ### Sixty more bundled themes (2026-12-29)
 
 - Themes: `t h` now lists 71 bundled themes. Twenty are ports of established
