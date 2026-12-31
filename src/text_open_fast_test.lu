@@ -1,0 +1,477 @@
+//! member: false
+//!
+//! Counted allocation and correctness tests for large chunked `file_load`:
+//! cross-chunk UTF-8 and CRLF seams, BOM + binary interactions, external
+//! truncation/rewrite immunity, undo hash and query equivalence against a
+//! flat store, and sparse all-newline index overhead.
+
+use text
+
+fn fresh_tmp_dir(prefix: str) -> str {
+    var tries = 0
+    while tries < 100 {
+        var suffix = ""
+        for r in os_random(6) {
+            suffix = suffix + "{r % 10}"
+        }
+        let dir = "/tmp/{prefix}-{suffix}"
+        fs_create_dir_mode(dir, 448) else |e| match e {
+            exists => {
+                tries += 1
+                continue
+            },
+            denied => { assert(false, "mkdtemp denied") },
+            invalid => { assert(false, "mkdtemp invalid") },
+            not_found => { assert(false, "mkdtemp not found") },
+            unsupported => { assert(false, "mkdtemp unsupported") },
+            io => { assert(false, "mkdtemp io") },
+        }
+        return dir
+    }
+    assert(false, "mkdtemp exhausted")
+    ""
+}
+
+fn write_raw(path: str, bytes: List[byte]) {
+    fs_write_bytes(path, bytes) else |_| {
+        assert(false, "write_raw write {path}")
+    }
+}
+
+fn t_chunked_allnl_index_overhead_bounded() {
+    let dir = fresh_tmp_dir("yew-fast-allnl")
+    let path = "{dir}/allnl.bin"
+    let n = 524288
+    var data = List[byte]()
+    (mut data).reserve(n)
+    var i = 0
+    while i < n {
+        (mut data).push(10 as byte)
+        i += 1
+    }
+    write_raw(path, data)
+    var alloc_bytes = 0
+    region load {
+        let lp = "{dir}/allnl.bin"
+        var (rc, tb, meta) = text.file_load(lp)
+        alloc_bytes = region_bytes(load)
+        assert(rc == text.LOAD_OK, "allnl load ok")
+        assert(!meta.binary, "allnl not binary")
+        assert(!meta.had_invalid_utf8, "allnl valid utf8")
+        assert(meta.lf_count == n, "allnl lf_count")
+        assert(meta.crlf_count == 0, "allnl crlf_count")
+        assert(text.textbuf_line_count(tb) == n + 1, "allnl line count")
+        assert(text.textbuf_line_start(tb, text.lineno(65536)) as int == 65536, "line 65536")
+        assert(text.textbuf_line_start(tb, text.lineno(n)) as int == n, "last line")
+        assert(text.textbuf_line_of(tb, text.byteoff(131072)) as int == 131072, "off 131072")
+        assert(tb.graphemes.simple_ascii, "allnl simple_ascii")
+        text.textbuf_check(tb)
+        text.filemeta_dispose(mut meta, mut tb)
+        text.textbuf_free(mut tb)
+    }
+    fs_remove(path) else |_| {}
+    fs_remove_dir(dir) else |_| {}
+    // Chunked sparse all-LF chunks need only per-chunk counts (~4 KiB total
+    // overhead for 512 KiB), well below the old 512 B block table (~11 KiB).
+    assert(
+        alloc_bytes <= n + 6144,
+        "allnl 512 KiB load allocated {alloc_bytes} bytes (limit {n + 6144})",
+    )
+}
+
+fn t_chunked_crlf_and_bom_seams() {
+    let dir = fresh_tmp_dir("yew-fast-crlf")
+    let path = "{dir}/crlf.txt"
+    // 300 KiB + 3-byte BOM, with CRLF pairs straddling 64 KiB boundaries
+    // after BOM stripping: offsets 65535|65536 and 131071|131072.
+    let body_len = 300000
+    var raw = List[byte]()
+    (mut raw).reserve(body_len + 3)
+    (mut raw).push(239 as byte)
+    (mut raw).push(187 as byte)
+    (mut raw).push(191 as byte)
+    var i = 0
+    while i < body_len {
+        (mut raw).push(97 as byte)
+        i += 1
+    }
+    // Seam 1: CRLF across chunk 0 | chunk 1 (content offsets 65535, 65536)
+    raw[3 + 65535] = 13 as byte
+    raw[3 + 65536] = 10 as byte
+    // Seam 2: CRLF across chunk 1 | chunk 2 (content offsets 131071, 131072)
+    raw[3 + 131071] = 13 as byte
+    raw[3 + 131072] = 10 as byte
+    // One bare LF inside chunk 3 and one CRLF at EOF
+    raw[3 + 200000] = 10 as byte
+    raw[3 + body_len - 2] = 13 as byte
+    raw[3 + body_len - 1] = 10 as byte
+    write_raw(path, raw)
+    var (rc, tb, meta) = text.file_load(path)
+    assert(rc == text.LOAD_OK, "crlf load ok")
+    assert(meta.had_bom, "had_bom")
+    assert(!meta.binary, "not binary")
+    assert(!meta.had_invalid_utf8, "valid utf8")
+    assert(!meta.missing_final_nl, "has final nl")
+    assert(meta.crlf_count == 3, "crlf_count={meta.crlf_count}")
+    assert(meta.lf_count == 1, "lf_count={meta.lf_count}")
+    assert(meta.eol == text.EOL_MIXED, "eol mixed")
+    assert(meta.dominant_eol == text.EOL_CRLF, "dominant crlf")
+    assert(text.textbuf_len(tb) == body_len, "stripped length")
+    assert(text.textbuf_line_count(tb) == 5, "line count")
+    assert(text.textbuf_line_start(tb, text.lineno(1)) as int == 65537, "line 1 start")
+    assert(text.textbuf_line_start(tb, text.lineno(2)) as int == 131073, "line 2 start")
+    assert(text.textbuf_line_start(tb, text.lineno(3)) as int == 200001, "line 3 start")
+    assert(text.textbuf_line_of(tb, text.byteoff(65536)) as int == 0, "off 65536 line 0")
+    assert(text.textbuf_line_of(tb, text.byteoff(65537)) as int == 1, "off 65537 line 1")
+    text.textbuf_check(tb)
+    text.filemeta_dispose(mut meta, mut tb)
+    text.textbuf_free(mut tb)
+    fs_remove(path) else |_| {}
+    fs_remove_dir(dir) else |_| {}
+}
+
+fn t_chunked_utf8_seams_valid_and_invalid() {
+    let dir = fresh_tmp_dir("yew-fast-utf8")
+    // Valid multi-byte UTF-8 straddling 64 KiB seams:
+    // seam 0|1 (65535|65536): 2-byte U+00E9 (C3 A9)
+    // seam 1|2 (131070..131073): 3-byte U+20AC (E2 82 AC)
+    // seam 2|3 (196606..196610): 4-byte U+1F600 (F0 9F 98 80)
+    let n = 270000
+    var valid = List[byte]()
+    (mut valid).reserve(n)
+    var i = 0
+    while i < n {
+        (mut valid).push(if i % 1000 == 999 then 10 as byte else 120 as byte)
+        i += 1
+    }
+    valid[65535] = 195 as byte
+    valid[65536] = 169 as byte
+    valid[131070] = 226 as byte
+    valid[131071] = 130 as byte
+    valid[131072] = 172 as byte
+    valid[196606] = 240 as byte
+    valid[196607] = 159 as byte
+    valid[196608] = 152 as byte
+    valid[196609] = 128 as byte
+    let vp = "{dir}/valid.txt"
+    write_raw(vp, valid)
+    var (rc, tb, meta) = text.file_load(vp)
+    assert(rc == text.LOAD_OK, "valid utf8 load ok")
+    assert(!meta.had_invalid_utf8, "split valid utf8 must be valid")
+    assert(!tb.graphemes.simple_ascii, "utf8 not simple_ascii")
+    // Check grapheme column calculation across the 65535|65536 seam.
+    let line_seams = text.textbuf_line_of(tb, text.byteoff(65535))
+    let sp = text.textbuf_line_span(tb, line_seams)
+    let gc_before = text.off_to_gcol(mut tb, sp, text.byteoff(65535)) as int
+    let gc_after = text.off_to_gcol(mut tb, sp, text.byteoff(65537)) as int
+    assert(gc_after == gc_before + 1, "2-byte utf8 across seam is 1 grapheme")
+    text.textbuf_check(tb)
+    text.filemeta_dispose(mut meta, mut tb)
+    text.textbuf_free(mut tb)
+
+    // Invalid seam 1: lone lead byte at 65535 followed by ASCII at 65536.
+    var bad1 = copy valid
+    bad1[65536] = 97 as byte
+    let bp1 = "{dir}/bad1.txt"
+    write_raw(bp1, bad1)
+    var (rc1, tb1, m1) = text.file_load(bp1)
+    assert(rc1 == text.LOAD_OK, "bad1 load ok")
+    assert(m1.had_invalid_utf8, "truncated lead at chunk end is invalid utf8")
+    text.filemeta_dispose(mut m1, mut tb1)
+    text.textbuf_free(mut tb1)
+
+    // Invalid seam 2: stray continuation byte at 131072 after ASCII at 131071.
+    var bad2 = copy valid
+    bad2[131070] = 97 as byte
+    bad2[131071] = 97 as byte
+    let bp2 = "{dir}/bad2.txt"
+    write_raw(bp2, bad2)
+    var (rc2, tb2, m2) = text.file_load(bp2)
+    assert(rc2 == text.LOAD_OK, "bad2 load ok")
+    assert(m2.had_invalid_utf8, "stray continuation at chunk start is invalid utf8")
+    text.filemeta_dispose(mut m2, mut tb2)
+    text.textbuf_free(mut tb2)
+
+    fs_remove(vp) else |_| {}
+    fs_remove(bp1) else |_| {}
+    fs_remove(bp2) else |_| {}
+    fs_remove_dir(dir) else |_| {}
+}
+
+fn t_chunked_external_truncate_and_rewrite_immunity() {
+    let dir = fresh_tmp_dir("yew-fast-mut")
+    let path = "{dir}/live.txt"
+    let n = 280000
+    var data = List[byte]()
+    (mut data).reserve(n)
+    var i = 0
+    while i < n {
+        let c = if i % 80 == 79 then 10 else 65 + i % 26
+        (mut data).push(c as byte)
+        i += 1
+    }
+    write_raw(path, data)
+    var (rc, tb, meta) = text.file_load(path)
+    assert(rc == text.LOAD_OK, "live load ok")
+    // Truncate the on-disk file to 0 bytes, then overwrite with short garbage.
+    write_raw(path, List[byte]())
+    assert(text.file_disk_stamp(meta, path) == text.DISK_MODIFIED, "truncation detected")
+    assert(text.textbuf_len(tb) == n, "buffer keeps length after truncate")
+    assert(text.textbuf_byte_at(tb, 0) == data[0] as int, "byte 0 intact")
+    assert(text.textbuf_byte_at(tb, 65536) == data[65536] as int, "byte 65536 intact")
+    assert(text.textbuf_byte_at(tb, n - 1) == data[n - 1] as int, "last byte intact")
+
+    var other = List[byte]()
+    for b in "overwritten!".bytes() { (mut other).push(b) }
+    write_raw(path, other)
+    let saved_copy = text.textbuf_copy_range(tb, 65530, 65550)
+    assert(saved_copy.len == 20, "range copy len")
+    var k = 0
+    while k < 20 {
+        assert(saved_copy[k] == data[65530 + k], "range copy byte {k} intact after rewrite")
+        k += 1
+    }
+    // Save original bytes back via file_save (with check_disk off) and verify roundtrip.
+    var opts = text.save_opts_default()
+    opts.check_disk = text.SAVE_CHECK_OFF
+    let sr = text.file_save_opts(mut tb, mut meta, path, opts)
+    assert(sr == text.SAVE_OK, "save after external rewrite ok")
+    let disk = fs_read_bytes(path) else List[byte]()
+    assert(disk.len == n, "saved len matches original")
+    assert(
+        disk[0] == data[0] && disk[65536] == data[65536] && disk[n - 1] == data[n - 1],
+        "saved bytes exact",
+    )
+    text.filemeta_dispose(mut meta, mut tb)
+    text.textbuf_free(mut tb)
+    fs_remove(path) else |_| {}
+    fs_remove_dir(dir) else |_| {}
+}
+
+fn t_chunked_edits_undo_and_queries_match_flat() {
+    let dir = fresh_tmp_dir("yew-fast-eq")
+    let path = "{dir}/code.c"
+    let n = 275000
+    var data = List[byte]()
+    (mut data).reserve(n)
+    var i = 0
+    while i < n {
+        let c = if i % 64 == 63 then 10 else 97 + (i / 64 + i) % 26
+        (mut data).push(c as byte)
+        i += 1
+    }
+    write_raw(path, data)
+    var (rc, chunked, meta) = text.file_load(path)
+    assert(rc == text.LOAD_OK, "code load ok")
+    var flat = text.textbuf_from_bytes(data, 0, data.len)
+    // Undo root_hash must be bit-identical between chunked and flat stores.
+    let u_chunked = text.undo_new(chunked)
+    let u_flat = text.undo_new(flat)
+    assert(u_chunked.root_hash == u_flat.root_hash, "undo root_hash matches flat")
+    assert(
+        text.textbuf_line_count(chunked) == text.textbuf_line_count(flat),
+        "line count matches flat",
+    )
+    for l in [0, 1, 1023, 1024, 1025, 2048, 3072, text.textbuf_line_count(flat) - 1] {
+        assert(
+            text.textbuf_line_start(chunked, text.lineno(l)) as int ==
+                text.textbuf_line_start(flat, text.lineno(l)) as int,
+            "line_start({l}) matches flat",
+        )
+    }
+    for off in [0, 63, 64, 65535, 65536, 65537, 131072, 200000, n] {
+        assert(
+            text.textbuf_line_of(chunked, text.byteoff(off)) as int ==
+                text.textbuf_line_of(flat, text.byteoff(off)) as int,
+            "line_of({off}) matches flat",
+        )
+    }
+    // Insert and delete across 64 KiB seams, then compare hash and bytes.
+    text.textbuf_insert_str(mut chunked, text.byteoff(65536), "INSERTED\nLINE\n")
+    text.textbuf_insert_str(mut flat, text.byteoff(65536), "INSERTED\nLINE\n")
+    text.textbuf_delete(mut chunked, text.span(131000, 131200))
+    text.textbuf_delete(mut flat, text.span(131000, 131200))
+    text.textbuf_check(chunked)
+    let u_chunked2 = text.undo_new(chunked)
+    let u_flat2 = text.undo_new(flat)
+    assert(u_chunked2.root_hash == u_flat2.root_hash, "edited undo hash matches flat")
+    assert(
+        text.textbuf_line_count(chunked) == text.textbuf_line_count(flat),
+        "edited line count matches flat",
+    )
+    text.filemeta_dispose(mut meta, mut chunked)
+    text.textbuf_free(mut chunked)
+    text.textbuf_free(mut flat)
+    fs_remove(path) else |_| {}
+    fs_remove_dir(dir) else |_| {}
+}
+
+fn t_chunked_code_packed_index_overhead_bounded() {
+    let dir = fresh_tmp_dir("yew-fast-packed")
+    let path = "{dir}/code512.c"
+    let n = 524288
+    var data = List[byte]()
+    (mut data).reserve(n)
+    var i = 0
+    while i < n {
+        let c = if i % 64 == 63 then 10 else 97 + i % 26
+        (mut data).push(c as byte)
+        i += 1
+    }
+    write_raw(path, data)
+    var lfs_words = 0
+    region load {
+        let lp = "{dir}/code512.c"
+        var (rc, tb, meta) = text.file_load(lp)
+        assert(rc == text.LOAD_OK, "code512 load ok")
+        assert(tb.orig.chunked, "code512 chunked")
+        var ci = 0
+        while ci < tb.orig.chunks.len {
+            lfs_words += tb.orig.chunks[ci].lfs.len
+            ci += 1
+        }
+        assert(text.textbuf_line_count(tb) == n / 64 + 1, "code512 line count")
+        assert(text.textbuf_line_start(tb, text.lineno(0)) as int == 0, "line 0")
+        assert(text.textbuf_line_start(tb, text.lineno(1024)) as int == 65536, "line 1024")
+        assert(text.textbuf_line_start(tb, text.lineno(4095)) as int == 4095 * 64, "line 4095")
+        assert(text.textbuf_line_start(tb, text.lineno(n / 64)) as int == n, "last line")
+        assert(text.textbuf_line_of(tb, text.byteoff(65535)) as int == 1023, "off 65535")
+        assert(text.textbuf_line_of(tb, text.byteoff(65536)) as int == 1024, "off 65536")
+        assert(text.textbuf_line_of(tb, text.byteoff(n - 1)) as int == n / 64 - 1, "off n-1")
+        assert(text.textbuf_line_of(tb, text.byteoff(n)) as int == n / 64, "off n")
+        text.textbuf_check(tb)
+        text.filemeta_dispose(mut meta, mut tb)
+        text.textbuf_free(mut tb)
+    }
+    fs_remove(path) else |_| {}
+    fs_remove_dir(dir) else |_| {}
+    // Packing 4 x u16 cumulative block counts per int keeps 8 x 64 KiB
+    // chunks to <= 8 * 33 = 264 ints (2,112 bytes, 4 cache lines/chunk)
+    // instead of 8 * 129 = 1,032 ints (8,256 bytes, 17 cache lines/chunk).
+    assert(lfs_words <= 264, "code 512 KiB chunk lfs used {lfs_words} ints (limit 264)")
+}
+
+fn t_chunked_sparse_and_dense_cr_paths() {
+    let dir = fresh_tmp_dir("yew-fast-cr")
+    // Sparse CRs in a non-ASCII UTF-8 file (matches 100m-utf8 structure:
+    // sparse CRs + some CRLFs + valid multi-byte UTF-8 across chunk seams).
+    let n = 300000
+    var sparse = List[byte]()
+    (mut sparse).reserve(n)
+    var i = 0
+    while i < n {
+        if i % 1000 == 0 && i + 1 < n {
+            (mut sparse).push(195 as byte)
+            (mut sparse).push(169 as byte)
+            i += 2
+        } else if i % 1000 == 998 && i + 1 < n {
+            (mut sparse).push(13 as byte)
+            (mut sparse).push(10 as byte)
+            i += 2
+        } else if i % 1000 == 500 {
+            (mut sparse).push(13 as byte)
+            i += 1
+        } else if i % 200 == 199 {
+            (mut sparse).push(10 as byte)
+            i += 1
+        } else {
+            (mut sparse).push(97 as byte)
+            i += 1
+        }
+    }
+    let sp = "{dir}/sparse.txt"
+    write_raw(sp, sparse)
+    var (rc_s, tb_s, meta_s) = text.file_load(sp)
+    assert(rc_s == text.LOAD_OK, "sparse load ok")
+    assert(!meta_s.had_invalid_utf8, "sparse valid utf8")
+    assert(meta_s.crlf_count == 300, "sparse crlf_count={meta_s.crlf_count}")
+    assert(meta_s.lf_count == 1200, "sparse lf_count={meta_s.lf_count}")
+    assert(meta_s.eol == text.EOL_MIXED, "sparse eol mixed")
+    assert(meta_s.dominant_eol == text.EOL_LF, "sparse dominant lf")
+    text.textbuf_check(tb_s)
+    text.filemeta_dispose(mut meta_s, mut tb_s)
+    text.textbuf_free(mut tb_s)
+
+    // Dense CRLF (every 32 bytes) including cross-chunk CRLF.
+    var dense = List[byte]()
+    (mut dense).reserve(n)
+    i = 0
+    while i < n {
+        if i % 32 == 30 && i + 1 < n {
+            (mut dense).push(13 as byte)
+            (mut dense).push(10 as byte)
+            i += 2
+        } else {
+            (mut dense).push(98 as byte)
+            i += 1
+        }
+    }
+    let dp = "{dir}/dense.txt"
+    write_raw(dp, dense)
+    var (rc_d, tb_d, meta_d) = text.file_load(dp)
+    assert(rc_d == text.LOAD_OK, "dense load ok")
+    assert(!meta_d.had_invalid_utf8, "dense valid utf8")
+    assert(meta_d.crlf_count == n / 32, "dense crlf_count={meta_d.crlf_count}")
+    assert(meta_d.lf_count == 0, "dense lf_count={meta_d.lf_count}")
+    assert(meta_d.eol == text.EOL_CRLF, "dense eol crlf")
+    text.textbuf_check(tb_d)
+    text.filemeta_dispose(mut meta_d, mut tb_d)
+    text.textbuf_free(mut tb_d)
+
+    fs_remove(sp) else |_| {}
+    fs_remove(dp) else |_| {}
+    fs_remove_dir(dir) else |_| {}
+}
+
+fn t_undo_hash_aligned_high_bytes_and_pieces() {
+    // High-bit bytes (0x80..0xFF) at every lane position mod 32, across
+    // aligned chunked loads, flat loads, and unaligned fragmented pieces.
+    let dir = fresh_tmp_dir("yew-fast-hash")
+    let path = "{dir}/high.bin"
+    let n = 270003
+    var data = List[byte]()
+    (mut data).reserve(n)
+    var i = 0
+    while i < n {
+        (mut data).push((i * 73 + 129 & 255) as byte)
+        i += 1
+    }
+    write_raw(path, data)
+    var (rc, chunked, meta) = text.file_load(path)
+    assert(rc == text.LOAD_OK, "high bytes load ok")
+    var flat = text.textbuf_from_bytes(data, 0, data.len)
+    // Fragmented buffer built from unaligned piece splits so it exercises the
+    // non-aligned fallback path (`at & 31 != 0`) on the exact same byte stream.
+    var frag = text.textbuf_new()
+    var pos = 0
+    while pos < n {
+        let step = if pos % 3 == 0 then 19 else if pos % 3 == 1 then 47 else 113
+        let hi = if pos + step < n then pos + step else n
+        text.textbuf_insert_part(mut frag, text.byteoff(pos), data, pos, hi)
+        pos = hi
+    }
+    let uc = text.undo_new(chunked)
+    let uf = text.undo_new(flat)
+    let up = text.undo_new(frag)
+    assert(uc.root_hash == uf.root_hash, "chunked hash matches flat")
+    assert(uc.root_hash == up.root_hash, "aligned hash matches unaligned fragmented")
+    text.filemeta_dispose(mut meta, mut chunked)
+    text.textbuf_free(mut chunked)
+    text.textbuf_free(mut flat)
+    text.textbuf_free(mut frag)
+    fs_remove(path) else |_| {}
+    fs_remove_dir(dir) else |_| {}
+}
+
+fn main() {
+    env_set("YEW_LOG", "/dev/null") else |_| {}
+    t_chunked_allnl_index_overhead_bounded()
+    t_chunked_code_packed_index_overhead_bounded()
+    t_chunked_sparse_and_dense_cr_paths()
+    t_chunked_crlf_and_bom_seams()
+    t_chunked_utf8_seams_valid_and_invalid()
+    t_chunked_external_truncate_and_rewrite_immunity()
+    t_chunked_edits_undo_and_queries_match_flat()
+    t_undo_hash_aligned_high_bytes_and_pieces()
+    print("text_open_fast_test: 8 cases pass")
+}
