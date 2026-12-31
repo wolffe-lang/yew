@@ -108,12 +108,30 @@ pub struct PieceNode {
     lf_first: int,
 }
 
+/// One 64 KiB chunk of a chunked original store, carrying its optional
+/// local 512-byte cumulative LF table (`lfs`, empty when the chunk has
+/// zero LFs or is all LFs) and load-time classification flags.
+pub struct OrigChunk {
+    bytes: List[byte],
+    lfs: List[int],
+    lf_count: int,
+    crlf_count: int,
+    flags: int,
+    seam_head: int,
+    seam_tail: int,
+}
+
 /// A store (`TextStore`, `piece.h:53-58`): its bytes, the ascending
-/// offsets of every LF in them, and C's capacity (module doc).
+/// offsets of every LF in them, and C's capacity (module doc). Large
+/// loaded files populate `chunks` directly without a flattening copy.
 pub struct TextStore {
     bytes: List[byte],
     lfs: List[int],
     cap: int,
+    chunked: bool,
+    chunk_len: int,
+    chunks: List[OrigChunk],
+    chunk_lf_base: List[int],
 }
 
 /// A copy-on-write snapshot (`TextSnap`, `piece.h:69-75`): one tree
@@ -223,7 +241,15 @@ pub struct LineIter {
 }
 
 fn store_new(cap: int) -> TextStore {
-    TextStore { bytes: List[byte](), lfs: List[int](), cap: cap }
+    TextStore {
+        bytes: List[byte](),
+        lfs: List[int](),
+        cap: cap,
+        chunked: false,
+        chunk_len: 0,
+        chunks: List[OrigChunk](),
+        chunk_lf_base: List[int](),
+    }
 }
 
 fn index_empty() -> GraphemeIndex {
@@ -569,7 +595,21 @@ fn node_concat(mut tb: TextBuf, left_in: int, right_in: int) -> int {
     node_link(mut tb, middle, left_in, rest)
 }
 
-// The first index of `lfs` whose offset is >= `off` (`store_lower_bound`).
+// Original-store newline checkpoint stride: one cumulative LF count per
+// 512 bytes (1.56% of file size even for an all-newlines file).
+const ORIG_LF_STRIDE: int = 512
+
+const ORIG_LF_SHIFT: int = 9
+
+// Chunk size for zero-copy large original stores (64 KiB = 128 LF blocks).
+const ORIG_CHUNK_SIZE: int = 65536
+
+const ORIG_CHUNK_SHIFT: int = 16
+
+const ORIG_CHUNK_MASK: int = 65535
+
+// The first index of `lfs` whose offset is >= `off` (`store_lower_bound`),
+// for the add store's exact LF offset array.
 fn store_lower_bound(st: TextStore, off: int) -> int {
     var lo = 0
     var hi = st.lfs.len
@@ -584,9 +624,211 @@ fn store_lower_bound(st: TextStore, off: int) -> int {
     lo
 }
 
+fn count_lf_range(bytes: List[byte], lo: int, hi: int) -> int {
+    var n = 0
+    var pos = lo
+    while pos < hi {
+        let nl = bytes_find(bytes, 10 as byte, pos) else { break }
+        if nl >= hi { break }
+        n += 1
+        pos = nl + 1
+    }
+    n
+}
+
+fn find_nth_lf(bytes: List[byte], start: int, stop: int, want: int) -> int {
+    var seen = 0
+    var pos = start
+    while pos < stop {
+        let nl = bytes_find(bytes, 10 as byte, pos) else { break }
+        if nl >= stop { break }
+        if seen == want {
+            return nl
+        }
+        seen += 1
+        pos = nl + 1
+    }
+    -1
+}
+
+fn chunk_lf_at(lfs: List[int], b: int) -> int {
+    let w = lfs[b >> 2] as wrapping[u64]
+    let sh = ((b & 3) << 4) as wrapping[u64]
+    (w >> sh & 65535) as int
+}
+
+// Count of LFs in `orig[0..off)` using the original store's cumulative
+// block table (flat or 64 KiB chunked with 4 x u16 packed counts per int).
+fn orig_lower_bound(st: TextStore, off: int) -> int {
+    if st.chunked {
+        let size = st.chunk_len
+        if off <= 0 || size == 0 {
+            return 0
+        }
+        if off >= size {
+            return st.chunk_lf_base[st.chunk_lf_base.len - 1]
+        }
+        let ci = off >> ORIG_CHUNK_SHIFT
+        let loc = off & ORIG_CHUNK_MASK
+        let cbase = st.chunk_lf_base[ci]
+        if loc == 0 {
+            return cbase
+        }
+        let c_lfs = st.chunk_lf_base[ci + 1] - cbase
+        if c_lfs == 0 {
+            return cbase
+        }
+        let clen = st.chunks[ci].bytes.len
+        if c_lfs == clen {
+            return cbase + loc
+        }
+        let b = loc >> ORIG_LF_SHIFT
+        let b_base = chunk_lf_at(st.chunks[ci].lfs, b)
+        let blo = b << ORIG_LF_SHIFT
+        if loc == blo {
+            return cbase + b_base
+        }
+        let bhi = if clen - blo > ORIG_LF_STRIDE then blo + ORIG_LF_STRIDE else clen
+        let b_next = chunk_lf_at(st.chunks[ci].lfs, b + 1)
+        let blfs = b_next - b_base
+        if blfs == 0 {
+            return cbase + b_base
+        }
+        if blfs == bhi - blo {
+            return cbase + b_base + loc - blo
+        }
+        if loc - blo <= bhi - loc {
+            return cbase + b_base + count_lf_range(st.chunks[ci].bytes, blo, loc)
+        }
+        return cbase + b_next - count_lf_range(st.chunks[ci].bytes, loc, bhi)
+    }
+    let size = st.bytes.len
+    if off <= 0 || size == 0 {
+        return 0
+    }
+    if off >= size {
+        return st.lfs[st.lfs.len - 1]
+    }
+    let b = off >> ORIG_LF_SHIFT
+    let base = st.lfs[b]
+    let lo = b << ORIG_LF_SHIFT
+    if off == lo {
+        return base
+    }
+    let hi = if size - lo > ORIG_LF_STRIDE then lo + ORIG_LF_STRIDE else size
+    let block_lfs = st.lfs[b + 1] - base
+    if block_lfs == 0 {
+        return base
+    }
+    if block_lfs == hi - lo {
+        return base + off - lo
+    }
+    if off - lo <= hi - off {
+        return base + count_lf_range(st.bytes, lo, off)
+    }
+    st.lfs[b + 1] - count_lf_range(st.bytes, off, hi)
+}
+
+// Byte offset of the `idx`-th LF (0-based) in the original store.
+fn orig_lf(st: TextStore, idx: int) -> int {
+    if st.chunked {
+        var clo = 0
+        var chi = st.chunk_lf_base.len - 1
+        while clo + 1 < chi {
+            let mid = clo + (chi - clo) / 2
+            if st.chunk_lf_base[mid] <= idx {
+                clo = mid
+            } else {
+                chi = mid
+            }
+        }
+        let cbase = st.chunk_lf_base[clo]
+        let c_rem = idx - cbase
+        let clen = st.chunks[clo].bytes.len
+        let c_lfs = st.chunk_lf_base[clo + 1] - cbase
+        let c_off = clo << ORIG_CHUNK_SHIFT
+        if c_lfs == clen {
+            return c_off + c_rem
+        }
+        let nblk = clen + ORIG_LF_STRIDE - 1 >> ORIG_LF_SHIFT
+        var wlo = 0
+        var whi = (nblk >> 2) + 1
+        while wlo + 1 < whi {
+            let mid = wlo + (whi - wlo) / 2
+            if (st.chunks[clo].lfs[mid] as wrapping[u64] & 65535) as int <= c_rem {
+                wlo = mid
+            } else {
+                whi = mid
+            }
+        }
+        let word = st.chunks[clo].lfs[wlo] as wrapping[u64]
+        var blo = wlo << 2
+        var b_base = (word & 65535) as int
+        if blo + 1 < nblk {
+            let v1 = (word >> 16 & 65535) as int
+            if v1 <= c_rem {
+                blo += 1
+                b_base = v1
+                if blo + 1 < nblk {
+                    let v2 = (word >> 32 & 65535) as int
+                    if v2 <= c_rem {
+                        blo += 1
+                        b_base = v2
+                        if blo + 1 < nblk {
+                            let v3 = (word >> 48 & 65535) as int
+                            if v3 <= c_rem {
+                                blo += 1
+                                b_base = v3
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let rem = c_rem - b_base
+        let start = blo << ORIG_LF_SHIFT
+        let stop = if clen - start > ORIG_LF_STRIDE then start + ORIG_LF_STRIDE else clen
+        let b_next = chunk_lf_at(st.chunks[clo].lfs, blo + 1)
+        if b_next - b_base == stop - start {
+            return c_off + start + rem
+        }
+        let hit = find_nth_lf(st.chunks[clo].bytes, start, stop, rem)
+        if hit >= 0 {
+            return c_off + hit
+        }
+        util.bug("text.piece", "original newline index is inconsistent")
+        return 0
+    }
+    var lo = 0
+    var hi = st.lfs.len - 1
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2
+        if st.lfs[mid] <= idx {
+            lo = mid
+        } else {
+            hi = mid
+        }
+    }
+    let base = st.lfs[lo]
+    let rem = idx - base
+    let start = lo << ORIG_LF_SHIFT
+    let size = st.bytes.len
+    let stop = if size - start > ORIG_LF_STRIDE then start + ORIG_LF_STRIDE else size
+    let block_lfs = st.lfs[lo + 1] - base
+    if block_lfs == stop - start {
+        return start + rem
+    }
+    let hit = find_nth_lf(st.bytes, start, stop, rem)
+    if hit >= 0 {
+        return hit
+    }
+    util.bug("text.piece", "original newline index is inconsistent")
+    0
+}
+
 fn store_len(tb: TextBuf, src: int) -> int {
     if src == STORE_ORIG {
-        return tb.orig.bytes.len
+        return if tb.orig.chunked then tb.orig.chunk_len else tb.orig.bytes.len
     }
     if src == STORE_ADD {
         return tb.add.bytes.len
@@ -597,7 +839,7 @@ fn store_len(tb: TextBuf, src: int) -> int {
 
 fn store_lb(tb: TextBuf, src: int, off: int) -> int {
     if src == STORE_ORIG {
-        return store_lower_bound(tb.orig, off)
+        return orig_lower_bound(tb.orig, off)
     }
     store_lower_bound(tb.add, off)
 }
@@ -605,7 +847,7 @@ fn store_lb(tb: TextBuf, src: int, off: int) -> int {
 /// The LF offset at index `i` of store `src`'s newline index.
 pub fn store_lf(tb: TextBuf, src: int, i: int) -> int {
     if src == STORE_ORIG {
-        return tb.orig.lfs[i]
+        return orig_lf(tb.orig, i)
     }
     tb.add.lfs[i]
 }
@@ -613,9 +855,66 @@ pub fn store_lf(tb: TextBuf, src: int, i: int) -> int {
 /// Byte `i` of store `src`.
 pub fn store_byte(tb: TextBuf, src: int, i: int) -> byte {
     if src == STORE_ORIG {
+        if tb.orig.chunked {
+            return tb.orig.chunks[i >> ORIG_CHUNK_SHIFT].bytes[i & ORIG_CHUNK_MASK]
+        }
         return tb.orig.bytes[i]
     }
     tb.add.bytes[i]
+}
+
+fn orig_append_range(mut out: List[byte], orig: TextStore, lo: int, count: int) {
+    if orig.chunked {
+        var at = lo
+        let end = lo + count
+        while at < end {
+            let ci = at >> ORIG_CHUNK_SHIFT
+            let c_lo = at & ORIG_CHUNK_MASK
+            let clen = orig.chunks[ci].bytes.len
+            let rem = end - at
+            let step = if rem < clen - c_lo then rem else clen - c_lo
+            var i = 0
+            while i < step {
+                (mut out).push(orig.chunks[ci].bytes[c_lo + i])
+                i += 1
+            }
+            at += step
+        }
+        return
+    }
+    var i = 0
+    while i < count {
+        (mut out).push(orig.bytes[lo + i])
+        i += 1
+    }
+}
+
+fn orig_copy_range(mut out: List[byte], dst_at: int, orig: TextStore, lo: int, count: int) {
+    if orig.chunked {
+        var at = lo
+        var dst = dst_at
+        let end = lo + count
+        while at < end {
+            let ci = at >> ORIG_CHUNK_SHIFT
+            let c_lo = at & ORIG_CHUNK_MASK
+            let clen = orig.chunks[ci].bytes.len
+            let rem = end - at
+            let step = if rem < clen - c_lo then rem else clen - c_lo
+            var i = 0
+            while i < step {
+                out[dst + i] = orig.chunks[ci].bytes[c_lo + i]
+                i += 1
+            }
+            at += step
+            dst += step
+        }
+        return
+    }
+    var i = 0
+    while i < count {
+        out[dst_at + i] = orig.bytes[lo + i]
+        i += 1
+    }
 }
 
 // `piece_make`, `piece.c:368-386`.
@@ -762,21 +1061,28 @@ fn add_append(mut tb: TextBuf, bytes: List[byte], lo: int, hi: int) {
     }
 }
 
-// `store_index_original`, `piece.c:534-556`: one memchr sweep.
+// Cumulative LF counts per `ORIG_LF_STRIDE`-byte block of the original store.
 fn index_original(bytes: List[byte]) -> List[int] {
-    var lfs = List[int]()
     let size = bytes.len
-    var pos = 0
-    while pos < size {
-        let off = bytes_find(bytes, 10 as byte, pos) else {
-            break
+    let blocks = if size == 0 then 0 else size + ORIG_LF_STRIDE - 1 >> ORIG_LF_SHIFT
+    var lfs = List[int]()
+    (mut lfs).reserve(blocks + 1)
+    (mut lfs).push(0)
+    var total = 0
+    var at = 0
+    while at < size {
+        let stop = if size - at > ORIG_LF_STRIDE then at + ORIG_LF_STRIDE else size
+        var count = 0
+        var i = at
+        while i < stop {
+            if bytes[i] as int == 10 {
+                count += 1
+            }
+            i += 1
         }
-        (mut lfs).push(off)
-        pos = off + 1
-        while pos < size && bytes[pos] as int == 10 {
-            (mut lfs).push(pos)
-            pos += 1
-        }
+        total += count
+        (mut lfs).push(total)
+        at = stop
     }
     lfs
 }
@@ -809,7 +1115,15 @@ fn textbuf_from_store(take bytes: List[byte], classified: bool, simple_ascii: bo
     var tb = textbuf_blank()
     let len = bytes.len
     let lfs = index_original(bytes)
-    tb.orig = TextStore { bytes: bytes, lfs: lfs, cap: len }
+    tb.orig = TextStore {
+        bytes: bytes,
+        lfs: lfs,
+        cap: len,
+        chunked: false,
+        chunk_len: 0,
+        chunks: List[OrigChunk](),
+        chunk_lf_base: List[int](),
+    }
     if len != 0 {
         let p = piece_make(tb, STORE_ORIG, 0, len)
         tb.root = node_new(mut tb, p)
@@ -819,6 +1133,30 @@ fn textbuf_from_store(take bytes: List[byte], classified: bool, simple_ascii: bo
     } else {
         coords_index_seed(mut tb)
     }
+    tb
+}
+
+fn textbuf_from_orig_chunks(
+    take chunks: List[OrigChunk],
+    take chunk_lf_base: List[int],
+    total_len: int,
+    simple_ascii: bool,
+) -> TextBuf {
+    var tb = textbuf_blank()
+    tb.orig = TextStore {
+        bytes: List[byte](),
+        lfs: List[int](),
+        cap: total_len,
+        chunked: true,
+        chunk_len: total_len,
+        chunks: chunks,
+        chunk_lf_base: chunk_lf_base,
+    }
+    if total_len != 0 {
+        let p = piece_make(tb, STORE_ORIG, 0, total_len)
+        tb.root = node_new(mut tb, p)
+    }
+    coords_index_seed_simple(mut tb, simple_ascii)
     tb
 }
 
@@ -1186,12 +1524,15 @@ pub fn textbuf_line_of(tb: TextBuf, off: ByteOff) -> LineNo {
             let src = tb.nodes[n].src
             let target = tb.nodes[n].lo + pos - left_bytes
             let first = tb.nodes[n].lf_first
+            lines += node_lfs(tb, left)
+            if src == STORE_ORIG {
+                return (lines + orig_lower_bound(tb.orig, target) - first) as LineNo
+            }
             var end = first + tb.nodes[n].lf_count
             var lo = first
-            lines += node_lfs(tb, left)
             while lo < end {
                 let mid = lo + (end - lo) / 2
-                if store_lf(tb, src, mid) < target {
+                if tb.add.lfs[mid] < target {
                     lo = mid + 1
                 } else {
                     end = mid
@@ -1423,13 +1764,10 @@ pub fn textbuf_append_range(mut out: List[byte], tb: TextBuf, lo: int, hi: int) 
         if step > hi - done {
             step = hi - done
         }
-        var i = 0
         if c.src == STORE_ORIG {
-            while i < step {
-                (mut out).push(tb.orig.bytes[c.at + i])
-                i += 1
-            }
+            orig_append_range(mut out, tb.orig, c.at, step)
         } else {
+            var i = 0
             while i < step {
                 (mut out).push(tb.add.bytes[c.at + i])
                 i += 1
@@ -1601,16 +1939,17 @@ pub fn textiter_append_chunk(mut out: List[byte], tb: TextBuf, chunk: Chunk, cou
     if !chunk.ok || count < 0 || count > chunk.len || chunk.at < 0 {
         util.bug("text.piece", "invalid chunk append")
     }
-    var i = 0
     if chunk.src == STORE_ORIG {
-        if chunk.at > tb.orig.bytes.len || count > tb.orig.bytes.len - chunk.at {
+        let slen = if tb.orig.chunked then tb.orig.chunk_len else tb.orig.bytes.len
+        if chunk.at > slen || count > slen - chunk.at {
             util.bug("text.piece", "original chunk out of range")
         }
-        while i < count { (mut out).push(tb.orig.bytes[chunk.at + i]); i += 1 }
+        orig_append_range(mut out, tb.orig, chunk.at, count)
     } else if chunk.src == STORE_ADD {
         if chunk.at > tb.add.bytes.len || count > tb.add.bytes.len - chunk.at {
             util.bug("text.piece", "add chunk out of range")
         }
+        var i = 0
         while i < count { (mut out).push(tb.add.bytes[chunk.at + i]); i += 1 }
     } else {
         util.bug("text.piece", "unknown chunk store")
@@ -1630,16 +1969,17 @@ pub fn textiter_copy_chunk(mut out: List[byte], at: int, tb: TextBuf, chunk: Chu
         chunk.at < 0 {
         util.bug("text.piece", "invalid retained chunk copy")
     }
-    var i = 0
     if chunk.src == STORE_ORIG {
-        if chunk.at > tb.orig.bytes.len || count > tb.orig.bytes.len - chunk.at {
+        let slen = if tb.orig.chunked then tb.orig.chunk_len else tb.orig.bytes.len
+        if chunk.at > slen || count > slen - chunk.at {
             util.bug("text.piece", "original chunk out of range")
         }
-        while i < count { out[at + i] = tb.orig.bytes[chunk.at + i]; i += 1 }
+        orig_copy_range(mut out, at, tb.orig, chunk.at, count)
     } else if chunk.src == STORE_ADD {
         if chunk.at > tb.add.bytes.len || count > tb.add.bytes.len - chunk.at {
             util.bug("text.piece", "add chunk out of range")
         }
+        var i = 0
         while i < count { out[at + i] = tb.add.bytes[chunk.at + i]; i += 1 }
     } else {
         util.bug("text.piece", "unknown chunk store")

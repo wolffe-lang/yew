@@ -1,0 +1,250 @@
+//! member: false
+//!
+//! Safety tests for `text.file_load` under concurrent file replacement,
+//! symlink re-pointing, short read (truncation during read), and read errors.
+
+use std.fs
+use std.process
+use text
+
+fn race_dir(tag: str) -> str {
+    var tries = 0
+    while tries < 100 {
+        var suffix = ""
+        for r in os_random(6) { suffix = suffix + "{r % 10}" }
+        let dir = "/tmp/yew-file-race-{tag}-{os_pid()}-{suffix}"
+        fs_create_dir_mode(dir, 448) else |_| {
+            tries += 1
+            continue
+        }
+        return dir
+    }
+    assert(false, "mkdtemp exhausted")
+    ""
+}
+
+fn can_fork() -> bool {
+    let (pid, h) = os_fork() else { return false }
+    if pid == 0 { os_exit(0) }
+    let _ = os_wait_status(h) else -1
+    true
+}
+
+fn write_filled(path: str, fill_byte: int, size_bytes: int) {
+    let fd = fs_open_perm(path, 4, 384) else {
+        assert(false, "create {path}")
+        return
+    }
+    var chunk = List[byte]()
+    (mut chunk).reserve(65536)
+    var i = 0
+    while i < 65536 {
+        (mut chunk).push(fill_byte as byte)
+        i += 1
+    }
+    var written = 0
+    while written < size_bytes {
+        let rem = size_bytes - written
+        if rem >= 65536 {
+            fs_write_chunk(fd, chunk) else { assert(false, "write {path}") }
+            written += 65536
+        } else {
+            fs_write_chunk(fd, chunk[0..rem]) else { assert(false, "write tail {path}") }
+            written += rem
+        }
+    }
+    fs_close(fd) else { assert(false, "close {path}") }
+}
+
+// Spawn a Linux inotify watcher (`mask` = 0x20 IN_OPEN for replace/symlink,
+// 0x01 IN_ACCESS for truncate so initial stat has already run) that
+// immediately mutates `action` while the 128 MiB read is in progress.
+fn start_open_mutator(
+    watch_path: str,
+    mask: int,
+    action: str,
+    arg1: str,
+    arg2: str,
+    ready_path: str,
+) -> process.Child ! {none} {
+    let script = """
+import ctypes, os, sys
+libc = ctypes.CDLL(None, use_errno=True)
+ifd = libc.inotify_init()
+if ifd < 0:
+    sys.exit(2)
+wd = libc.inotify_add_watch(ifd, os.fsencode(sys.argv[1]), int(sys.argv[2]))
+if wd < 0:
+    sys.exit(3)
+tmp_ready = sys.argv[6] + '.tmp'
+with open(tmp_ready, 'w') as f:
+    f.write('ready\\n')
+os.replace(tmp_ready, sys.argv[6])
+os.read(ifd, 4096)
+act = sys.argv[3]
+if act == 'replace':
+    os.replace(sys.argv[4], sys.argv[5])
+elif act == 'symlink':
+    tmp = sys.argv[5] + '.new'
+    os.symlink(sys.argv[4], tmp)
+    os.replace(tmp, sys.argv[5])
+elif act == 'truncate':
+    os.truncate(sys.argv[4], 4096)
+os.close(ifd)
+"""
+    var c = process.command("python3")
+    process.push_arg(mut c, "-c")
+    process.push_arg(mut c, script)
+    process.push_arg(mut c, watch_path)
+    process.push_arg(mut c, "{mask}")
+    process.push_arg(mut c, action)
+    process.push_arg(mut c, arg1)
+    process.push_arg(mut c, arg2)
+    process.push_arg(mut c, ready_path)
+    let ch = process.start(c) else |_| { return none }
+    var waited = 0
+    while waited < 200 {
+        let _ = fs.stat(ready_path) else {
+            let sl = process.start(process.from_argv(["sleep", "0.01"])) else |_| {
+                return ch
+            }
+            let _ = process.wait_status(take sl) else 0
+            waited += 1
+            continue
+        }
+        break
+    }
+    ch
+}
+
+fn t_file_replaced_during_read_refused() {
+    if !can_fork() || os_name() != "linux" { return }
+    let dir = race_dir("replace")
+    let a = "{dir}/target.txt"
+    let b = "{dir}/replacement.txt"
+    let ready = "{dir}/ready"
+    let size = 134217728
+    write_filled(a, 65, size)
+    write_filled(b, 66, size)
+    let ch = start_open_mutator(a, 32, "replace", b, a, ready) else {
+        fs.remove_dir_all(dir) else |_| {}
+        assert(false, "failed to start inotify replace helper")
+        return
+    }
+    var (rc, tb, meta) = text.file_load(a)
+    let st = process.wait_status(take ch) else -1
+    text.filemeta_dispose(mut meta, mut tb)
+    text.textbuf_free(mut tb)
+    fs.remove_dir_all(dir) else |_| {}
+    assert(st == 0, "inotify replace helper exited {st}")
+    assert(rc == text.LOAD_IO, "file replaced during read must return LOAD_IO, got {rc}")
+}
+
+fn t_symlink_repointed_during_read_refused() {
+    if !can_fork() || os_name() != "linux" { return }
+    let dir = race_dir("symlink")
+    let a = "{dir}/a.txt"
+    let b = "{dir}/b.txt"
+    let link = "{dir}/link.txt"
+    let ready = "{dir}/ready"
+    let size = 134217728
+    write_filled(a, 65, size)
+    write_filled(b, 66, size)
+    fs_symlink(a, link) else |_| { assert(false, "symlink create") }
+    let ch = start_open_mutator(a, 32, "symlink", b, link, ready) else {
+        fs.remove_dir_all(dir) else |_| {}
+        assert(false, "failed to start inotify symlink helper")
+        return
+    }
+    var (rc, tb, meta) = text.file_load(link)
+    let st = process.wait_status(take ch) else -1
+    text.filemeta_dispose(mut meta, mut tb)
+    text.textbuf_free(mut tb)
+    fs.remove_dir_all(dir) else |_| {}
+    assert(st == 0, "inotify symlink helper exited {st}")
+    assert(rc == text.LOAD_IO, "symlink repointed during read must return LOAD_IO, got {rc}")
+}
+
+fn t_short_read_truncated_during_read_refused() {
+    if !can_fork() || os_name() != "linux" { return }
+    let dir = race_dir("trunc")
+    let a = "{dir}/target.txt"
+    let ready = "{dir}/ready"
+    let size = 134217728
+    write_filled(a, 65, size)
+    let ch = start_open_mutator(a, 1, "truncate", a, "", ready) else {
+        fs.remove_dir_all(dir) else |_| {}
+        assert(false, "failed to start inotify truncate helper")
+        return
+    }
+    var (rc, tb, meta) = text.file_load(a)
+    let st = process.wait_status(take ch) else -1
+    text.filemeta_dispose(mut meta, mut tb)
+    text.textbuf_free(mut tb)
+    fs.remove_dir_all(dir) else |_| {}
+    assert(st == 0, "inotify truncate helper exited {st}")
+    assert(rc == text.LOAD_IO, "truncated short read must return LOAD_IO, got {rc}")
+}
+
+fn t_read_errors_refused() {
+    let dir = race_dir("err")
+    // Directory -> LOAD_EISDIR.
+    var (rc_dir, tb_dir, m_dir) = text.file_load(dir)
+    assert(rc_dir == text.LOAD_EISDIR, "directory returns LOAD_EISDIR, got {rc_dir}")
+    text.filemeta_dispose(mut m_dir, mut tb_dir)
+    text.textbuf_free(mut tb_dir)
+
+    // Unreadable file (000) -> LOAD_EACCES (unless running as root).
+    let no_read = "{dir}/secret.txt"
+    let fd = fs_open_perm(no_read, 4, 0) else {
+        assert(false, "create unreadable file")
+        fs.remove_dir_all(dir) else |_| {}
+        return
+    }
+    fs_close(fd) else {}
+    var (rc_acc, tb_acc, m_acc) = text.file_load(no_read)
+    assert(rc_acc == text.LOAD_EACCES, "unreadable file returns LOAD_EACCES, got {rc_acc}")
+    text.filemeta_dispose(mut m_acc, mut tb_acc)
+    text.textbuf_free(mut tb_acc)
+
+    // Size-lying /proc file (st.size == 0, read > 0) -> LOAD_IO on Linux.
+    if os_name() == "linux" {
+        var (rc_proc, tb_proc, m_proc) = text.file_load("/proc/self/cmdline")
+        assert(rc_proc == text.LOAD_IO, "/proc/self/cmdline returns LOAD_IO, got {rc_proc}")
+        text.filemeta_dispose(mut m_proc, mut tb_proc)
+        text.textbuf_free(mut tb_proc)
+
+        var (rc_mem, tb_mem, m_mem) = text.file_load("/proc/self/mem")
+        assert(rc_mem == text.LOAD_IO, "/proc/self/mem returns LOAD_IO, got {rc_mem}")
+        text.filemeta_dispose(mut m_mem, mut tb_mem)
+        text.textbuf_free(mut tb_mem)
+    }
+
+    // Non-regular file (FIFO) -> LOAD_IO.
+    if can_fork() {
+        let fifo = "{dir}/pipe.fifo"
+        let ch = process.start(
+            process.from_argv(["python3", "-c", "import os,sys; os.mkfifo(sys.argv[1])", fifo]),
+        ) else |_| {
+            assert(false, "mkfifo start")
+            fs.remove_dir_all(dir) else |_| {}
+            return
+        }
+        let st = process.wait_status(take ch) else -1
+        assert(st == 0, "mkfifo exited {st}")
+        var (rc_fifo, tb_fifo, m_fifo) = text.file_load(fifo)
+        assert(rc_fifo == text.LOAD_IO, "FIFO returns LOAD_IO, got {rc_fifo}")
+        text.filemeta_dispose(mut m_fifo, mut tb_fifo)
+        text.textbuf_free(mut tb_fifo)
+    }
+
+    fs.remove_dir_all(dir) else |_| {}
+}
+
+fn main() {
+    t_read_errors_refused()
+    t_file_replaced_during_read_refused()
+    t_symlink_repointed_during_read_refused()
+    t_short_read_truncated_during_read_refused()
+    print("text_file_race_test: pass")
+}
