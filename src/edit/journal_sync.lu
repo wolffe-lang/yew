@@ -1,0 +1,499 @@
+//! edit.journal_sync — `journal.sync`, yew's own option (yew#261): where
+//! the crash journal's transaction-boundary syncs run. The port's own;
+//! sagitta has no such option, and its option row says so.
+//!
+//! `inline`, the default, is C's: every boundary syncs the journal on the
+//! input thread. With `background` the editor still writes every record
+//! itself before the edit is drawn (`text.journal_append`); a boundary
+//! only marks the records it closes as due (`text.journal_barrier`), and
+//! this file asks the workspace helper (`edit.state_worker`, the one
+//! detached helper) to sync them: one request at a time, naming the
+//! journal's generation, length, device, inode and path, never its bytes.
+//! A request goes out when a boundary closes, when the oldest unsynced
+//! record is `JSYNC_AGE_MS` old, or when the unsynced records reach half
+//! the limit below (`jsync_half`), so that on a healthy disk the answer is
+//! back before the limit is reached; boundaries that close while one is in
+//! flight are covered by the next. The answer settles the records it
+//! covers. No more than `text.JOURNAL_SYNC_RECORDS` records and
+//! `text.JOURNAL_SYNC_BYTES` of their payload, over every file, wait
+//! unsynced: at that cap a document edit waits at most `JSYNC_AGE_MS`
+//! for the helper and is then refused with a notice, and nothing else
+//! (paint, motions, Escape, `:w`, `:q!`) waits. A failed helper sync fails
+//! the journal as a failed inline sync does. With no helper (none in this
+//! session, it stopped, or it cannot sync a journal here) every boundary
+//! syncs inline, after one log line. Turning the option back to `inline`
+//! syncs what is pending on this thread first.
+//!
+//! The editor's state for all of this (`text.JournalSync`) lives in the
+//! journal set's one handle (`ed.journals.bg`) with the set's own, made
+//! the first time the option or the test transport asks for it: `Ed`
+//! carries no field of its own for the option (wolffe-lang/wolf-lang#1021:
+//! every field on `Ed` costs every function that reads `Ed` whole).
+
+use std.signal
+use text
+use util
+
+/// How old the oldest unsynced record may get before it is asked for.
+pub const JSYNC_AGE_MS: int = 50
+
+/// How old the oldest unsynced record must be for its request to ride a
+/// loop turn that happens anyway (half `JSYNC_AGE_MS`).
+pub const JSYNC_RIDE_MS: int = 25
+
+/// A helper answer: the journal is on the disk up to the length asked.
+pub const JSYNC_OK: int = 0
+
+/// A helper answer: the sync failed.
+pub const JSYNC_FAILED: int = 1
+
+/// A helper answer: the helper could not reach the journal on this system.
+pub const JSYNC_REFUSED: int = 2
+
+/// The footer's words when an edit is refused at the cap.
+pub const JSYNC_NOTICE: str = "crash journal waiting for disk: edit not applied"
+
+// The helper can take a request: the test transport, or the workspace
+// helper running and past its first line.
+fn jsync_helper_ready(ed: Ed) -> bool {
+    if ed.journals.bg.len != 0 && ed.journals.bg[0].sync.refused { return false }
+    if ed.journals.bg.len != 0 && ed.journals.bg[0].sync.seam { return true }
+    ed.state.worker.enabled &&
+        ed.state.worker.ready &&
+        !ed.state.worker.lost &&
+        ed.state.worker.to_child >= 0 &&
+        ed.state.worker.from_child >= 0
+}
+
+// A helper was started and has not answered its first line yet.
+fn jsync_helper_starting(ed: Ed) -> bool {
+    (
+        ed.journals.bg.len == 0 ||
+            !ed.journals.bg[0].sync.seam &&
+                !ed.journals.bg[0].sync.seam_lost &&
+                !ed.journals.bg[0].sync.refused
+    ) &&
+        ed.state.worker.enabled &&
+        !ed.state.worker.ready &&
+        !ed.state.worker.lost
+}
+
+// The helper's channel carries a workspace write.
+fn jsync_channel_busy(ed: Ed) -> bool {
+    !(ed.journals.bg.len != 0 && ed.journals.bg[0].sync.seam) &&
+        (ed.state.queue.active != 0 || ed.state.worker.payload.len != 0)
+}
+
+fn jsync_recount(mut ed: Ed) {
+    var records = 0, bytes = 0
+    var i = 0
+    while i < ed.bufs.len {
+        if ed.bufs[i].ec.has_jrnl && text.journal_ok(ed.bufs[i].ec.jrnl) {
+            records += text.journal_pend_records(ed.bufs[i].ec.jrnl)
+            bytes += text.journal_pend_bytes(ed.bufs[i].ec.jrnl)
+        }
+        i += 1
+    }
+    text.journals_set_pending(mut ed.journals, records, bytes)
+}
+
+fn jsync_below_cap(ed: Ed) -> bool {
+    let (records, bytes) = text.journals_pending(ed.journals)
+    records < text.JOURNAL_SYNC_RECORDS && bytes < text.JOURNAL_SYNC_BYTES
+}
+
+// Every journal's unsynced records on the disk, on this thread. A failed
+// journal syncs nothing more, here as at a boundary.
+fn jsync_flush(mut ed: Ed) {
+    var i = 0
+    while i < ed.bufs.len {
+        if ed.bufs[i].ec.has_jrnl &&
+            text.journal_ok(ed.bufs[i].ec.jrnl) &&
+            text.journal_pend_records(ed.bufs[i].ec.jrnl) > 0 {
+            if !text.journal_sync_now(mut ed.journals, mut ed.bufs[i].ec.jrnl) {
+                journal_notice(mut ed, i)
+            }
+        }
+        i += 1
+    }
+    jsync_recount(mut ed)
+}
+
+// Background only while the option asks for it and a helper can carry it.
+// Leaving it syncs what is pending here first.
+fn jsync_mode(mut ed: Ed) {
+    if ed.journals.bg.len == 0 { return }
+    if !ed.journals.bg[0].sync.option && !ed.journals.bg[0].sync.held { return }
+    let want = ed.journals.bg[0].sync.option && jsync_helper_ready(ed)
+    if !want {
+        text.journals_set_background(mut ed.journals, false)
+        jsync_flush(mut ed)
+        ed.journals.bg[0].sync.held = ed.journals.bg[0].sync.option
+    }
+    if want && !text.journals_background(ed.journals) {
+        util.log_info("crash journal syncs go to the workspace helper")
+    }
+    text.journals_set_background(mut ed.journals, want)
+    if want { ed.journals.bg[0].sync.held = true }
+}
+
+// The one log line for a missing helper, from the loop: never while the
+// configuration loads, before the helper is started.
+fn jsync_warn(mut ed: Ed) {
+    if ed.journals.bg.len == 0 { return }
+    if ed.journals.bg[0].sync.option &&
+        !text.journals_background(ed.journals) &&
+        !ed.journals.bg[0].sync.warned &&
+        !jsync_helper_starting(ed) {
+        ed.journals.bg[0].sync.warned = true
+        let why = if ed.journals.bg[0].sync.refused {
+            "the helper cannot sync a journal here"
+        } else if ed.state.worker.enabled || ed.journals.bg[0].sync.seam_lost {
+            "the helper stopped"
+        } else {
+            "no workspace helper in this session"
+        }
+        util.log_warn("crash journal syncs stay on the input thread: {why}")
+    }
+}
+
+/// The option's effect: `background` hands boundary syncs to the helper;
+/// `inline` syncs what is pending on this thread before it returns.
+pub fn jsync_option(mut ed: Ed, background: bool) {
+    if ed.journals.bg.len == 0 {
+        // Inline with no state made yet: nothing to change.
+        if !background { return }
+        text.journals_make(mut ed.journals)
+    }
+    ed.journals.bg[0].sync.option = background
+    if background { ed.journals.bg[0].sync.held = true }
+    jsync_mode(mut ed)
+    jsync_unstall(mut ed)
+}
+
+// The answer pipe the text layer waits on before an inline sync: set only
+// while a request the helper has read in full is unanswered.
+fn jsync_publish(mut ed: Ed) {
+    if ed.journals.bg.len == 0 { return }
+    let waiting = !ed.journals.bg[0].sync.seam &&
+        (ed.journals.bg[0].sync.inflight || ed.state.queue.active != 0) &&
+        ed.state.worker.header.len == 0 &&
+        ed.state.worker.payload.len == 0
+    text.journals_set_wait_fd(mut ed.journals, if waiting then ed.state.worker.from_child else -1)
+}
+
+// Whether `records` unsynced records and `bytes` of their payload, over
+// every file, reach half of either limit: a request goes out at once.
+fn jsync_half(records: int, bytes: int) -> bool {
+    records >= text.JOURNAL_SYNC_RECORDS / 2 || bytes >= text.JOURNAL_SYNC_BYTES / 2
+}
+
+// One request, when none is in flight and the channel is free: the first
+// journal whose records are due, or old enough, or any at half the limit
+// or with `force`.
+fn jsync_send(mut ed: Ed, force: bool) -> bool {
+    if ed.journals.bg.len == 0 { return false }
+    if ed.journals.bg[0].sync.inflight ||
+        !text.journals_background(ed.journals) ||
+        jsync_channel_busy(ed) {
+        return false
+    }
+    let now = ed.now_ms
+    let (records, bytes) = text.journals_pending(ed.journals)
+    let any = force || jsync_half(records, bytes)
+    var pick = -1
+    var i = 0
+    while i < ed.bufs.len && pick < 0 {
+        if ed.bufs[i].ec.has_jrnl &&
+            text.journal_ok(ed.bufs[i].ec.jrnl) &&
+            text.journal_pend_records(ed.bufs[i].ec.jrnl) > 0 &&
+            (
+                any ||
+                    text.journal_due(ed.bufs[i].ec.jrnl) ||
+                    now - text.journal_pend_since(ed.bufs[i].ec.jrnl) >= JSYNC_RIDE_MS
+            ) {
+            pick = i
+        }
+        i += 1
+    }
+    if pick < 0 { return false }
+    let len = text.journal_request(mut ed.bufs[pick].ec.jrnl)
+    let gen = text.journal_gen(ed.bufs[pick].ec.jrnl)
+    if ed.journals.bg[0].sync.seam {
+        (mut ed.journals.bg[0].sync.seam_gens).push(gen)
+        (mut ed.journals.bg[0].sync.seam_lens).push(len)
+    } else {
+        let path = ed.bufs[pick].ec.jrnl.path
+        let dev = text.journal_dev(ed.bufs[pick].ec.jrnl)
+        let ino = text.journal_ino(ed.bufs[pick].ec.jrnl)
+        state_worker_send_journal(mut ed.state.worker, gen, len, dev, ino, path)
+        state_worker_write(mut ed.state.worker)
+    }
+    ed.journals.bg[0].sync.inflight = true
+    ed.journals.bg[0].sync.buf_id = ed.bufs[pick].id
+    ed.journals.bg[0].sync.gen = gen
+    ed.journals.bg[0].sync.len = len
+    ed.journals.bg[0].sync.sent_at = now
+    true
+}
+
+// The buffer whose journal the request in flight still names: the same
+// buffer, the same open journal, and records still waiting on that length.
+fn jsync_buf_of(ed: Ed, gen: int, len: int) -> int {
+    if ed.journals.bg.len == 0 { return -1 }
+    let b = ed_buf_index(ed, ed.journals.bg[0].sync.buf_id)
+    if b < 0 || !ed.bufs[b].ec.has_jrnl || !ed.bufs[b].ec.jrnl.open { return -1 }
+    if text.journal_gen(ed.bufs[b].ec.jrnl) != gen ||
+        text.journal_sent_len(ed.bufs[b].ec.jrnl) != len {
+        return -1
+    }
+    b
+}
+
+// Admission resumes below the cap; the notice goes with the stall.
+fn jsync_unstall(mut ed: Ed) {
+    if ed.journals.bg.len == 0 || !ed.journals.bg[0].sync.stalled { return }
+    jsync_recount(mut ed)
+    if !text.journals_background(ed.journals) || jsync_below_cap(ed) {
+        ed.journals.bg[0].sync.stalled = false
+        if ed.msg.active && ed.msg.text == JSYNC_NOTICE { ed_msg_clear(mut ed) }
+    }
+}
+
+/// The helper's answer for generation `gen` up to `len`. An answer for a
+/// journal a save has discarded, or for records a sync on this thread
+/// already covered, settles nothing.
+fn jsync_answer(mut ed: Ed, gen: int, len: int, result: int) {
+    if ed.journals.bg.len == 0 {
+        // Nothing was asked: the helper answers only what it was asked.
+        ed.state.worker.lost = true
+        return
+    }
+    if !ed.journals.bg[0].sync.inflight ||
+        gen != ed.journals.bg[0].sync.gen ||
+        len != ed.journals.bg[0].sync.len {
+        // The helper answers only what it was asked.
+        if !ed.journals.bg[0].sync.seam { ed.state.worker.lost = true }
+        return
+    }
+    ed.journals.bg[0].sync.inflight = false
+    let b = jsync_buf_of(ed, gen, len)
+    if result == JSYNC_REFUSED { ed.journals.bg[0].sync.refused = true }
+    if b >= 0 {
+        if result == JSYNC_OK {
+            text.journal_helper_synced(mut ed.journals, mut ed.bufs[b].ec.jrnl, len)
+        } else if result == JSYNC_FAILED {
+            text.journal_helper_failed(mut ed.journals, mut ed.bufs[b].ec.jrnl)
+            journal_notice(mut ed, b)
+        }
+    }
+    jsync_recount(mut ed)
+    jsync_mode(mut ed)
+    jsync_unstall(mut ed)
+}
+
+/// The helper stopped: the request in flight is not answered, and what it
+/// covered waits for the next sync.
+fn jsync_lost(mut ed: Ed) {
+    if ed.journals.bg.len == 0 || !ed.journals.bg[0].sync.inflight { return }
+    let b = jsync_buf_of(ed, ed.journals.bg[0].sync.gen, ed.journals.bg[0].sync.len)
+    ed.journals.bg[0].sync.inflight = false
+    if b >= 0 { text.journal_unsent(mut ed.bufs[b].ec.jrnl) }
+}
+
+/// One loop turn's share: the mode, the request rule and the published
+/// answer pipe. Answers arrive through the workspace pump's read.
+pub fn jsync_pump(mut ed: Ed) {
+    // Inline, never asked otherwise: no state, nothing to do this turn.
+    if ed.journals.bg.len == 0 { return }
+    jsync_mode(mut ed)
+    jsync_warn(mut ed)
+    if text.journals_background(ed.journals) {
+        jsync_recount(mut ed)
+        let _ = jsync_send(mut ed, false)
+        jsync_unstall(mut ed)
+    }
+    jsync_publish(mut ed)
+}
+
+/// Milliseconds until the request rule needs a turn, or -1: never while a
+/// request or a workspace write is in flight (their answers wake the loop).
+pub fn jsync_deadline(ed: Ed, now: int) -> int {
+    if ed.journals.bg.len == 0 || !text.journals_background(ed.journals) { return -1 }
+    if ed.journals.bg[0].sync.inflight {
+        // Its answer is read lazily: until the pipe is watched, the
+        // request's own age bounds the wait for it.
+        if jsync_reply_watched(ed.journals, ed.state.queue.active != 0, now) { return -1 }
+        let at = ed.journals.bg[0].sync.sent_at + JSYNC_AGE_MS
+        return if at <= now then 0 else at - now
+    }
+    if jsync_channel_busy(ed) { return -1 }
+    var d = -1
+    var records = 0, bytes = 0
+    var i = 0
+    while i < ed.bufs.len {
+        if ed.bufs[i].ec.has_jrnl &&
+            text.journal_ok(ed.bufs[i].ec.jrnl) &&
+            text.journal_pend_records(ed.bufs[i].ec.jrnl) > 0 {
+            records += text.journal_pend_records(ed.bufs[i].ec.jrnl)
+            bytes += text.journal_pend_bytes(ed.bufs[i].ec.jrnl)
+            let at = if text.journal_due(ed.bufs[i].ec.jrnl) {
+                now
+            } else {
+                text.journal_pend_since(ed.bufs[i].ec.jrnl) + JSYNC_AGE_MS
+            }
+            let left = if at <= now then 0 else at - now
+            if d < 0 || left < d { d = left }
+        }
+        i += 1
+    }
+    if d > 0 && jsync_half(records, bytes) { return 0 }
+    d
+}
+
+// At the cap: ask now if nothing is in flight, and give the helper until
+// its request is `JSYNC_AGE_MS` old to answer.
+fn jsync_catch_up(mut ed: Ed) {
+    if ed.journals.bg.len == 0 { return }
+    let started = now_ms()
+    let deadline = if ed.journals.bg[0].sync.inflight {
+        ed.journals.bg[0].sync.sent_at + JSYNC_AGE_MS
+    } else {
+        started + JSYNC_AGE_MS
+    }
+    let _ = jsync_send(mut ed, true)
+    if ed.journals.bg[0].sync.seam { return }
+    loop {
+        state_worker_write(mut ed.state.worker)
+        state_take_reply(mut ed)
+        if ed.state.worker.lost || !text.journals_background(ed.journals) || jsync_below_cap(ed) {
+            return
+        }
+        let _ = jsync_send(mut ed, true)
+        let now = now_ms()
+        if now >= deadline || ed.state.worker.from_child < 0 { return }
+        let _ = os_signal_wait_fds(
+            [ed.state.worker.from_child],
+            signal.urgent(),
+            deadline - now,
+        ) else (-1, 0)
+    }
+}
+
+/// Whether a document edit to buffer `b` is refused at the cap. Refusing
+/// shows the notice; the first refusal of a stall is logged.
+pub fn jsync_refuses(mut ed: Ed, b: int) -> bool {
+    if ed.journals.bg.len == 0 { return false }
+    if !text.journals_background(ed.journals) ||
+        b < 0 ||
+        !ed.bufs[b].ec.has_meta ||
+        ed.bufs[b].ec.recovery_off {
+        return false
+    }
+    jsync_recount(mut ed)
+    if jsync_below_cap(ed) { return false }
+    jsync_catch_up(mut ed)
+    jsync_publish(mut ed)
+    if !text.journals_background(ed.journals) || jsync_below_cap(ed) {
+        jsync_unstall(mut ed)
+        return false
+    }
+    if !ed.journals.bg[0].sync.stalled {
+        ed.journals.bg[0].sync.stalled = true
+        let (records, bytes) = text.journals_pending(ed.journals)
+        util.log_warn(
+            "crash journal waiting for disk: {records} edits ({bytes} bytes) not yet synced; refusing edits until the helper answers",
+        )
+    }
+    ed_msg(mut ed, MSG_ERROR, JSYNC_NOTICE)
+    true
+}
+
+/// Use the test transport: requests are recorded, answers come from the test.
+pub fn jsync_seam(mut ed: Ed) {
+    text.journals_make(mut ed.journals)
+    ed.journals.bg[0].sync.seam = true
+    ed.journals.bg[0].sync.seam_lost = false
+    jsync_mode(mut ed)
+}
+
+/// Answer the request in flight on the test transport; false when none is.
+pub fn jsync_seam_answer(mut ed: Ed, result: int) -> bool {
+    if ed.journals.bg.len == 0 || !ed.journals.bg[0].sync.seam || !ed.journals.bg[0].sync.inflight {
+        return false
+    }
+    jsync_answer(mut ed, ed.journals.bg[0].sync.gen, ed.journals.bg[0].sync.len, result)
+    jsync_publish(mut ed)
+    true
+}
+
+/// The test transport's helper stops.
+pub fn jsync_seam_lose(mut ed: Ed) {
+    if ed.journals.bg.len == 0 { return }
+    ed.journals.bg[0].sync.seam = false
+    ed.journals.bg[0].sync.seam_lost = true
+    jsync_lost(mut ed)
+}
+
+/// How many requests the test transport has carried.
+pub fn jsync_seam_sent(ed: Ed) -> int {
+    if ed.journals.bg.len == 0 then 0 else ed.journals.bg[0].sync.seam_gens.len
+}
+
+/// The generation and length request `i` named.
+pub fn jsync_seam_request(ed: Ed, i: int) -> (int, int) {
+    if ed.journals.bg.len == 0 || i < 0 || i >= ed.journals.bg[0].sync.seam_gens.len {
+        return (0, 0)
+    }
+    (ed.journals.bg[0].sync.seam_gens[i], ed.journals.bg[0].sync.seam_lens[i])
+}
+
+/// Whether a journal request is in flight.
+pub fn jsync_inflight(ed: Ed) -> bool { ed.journals.bg.len != 0 && ed.journals.bg[0].sync.inflight }
+
+// The checks on the per-key path take the one field, `mut ed.journals`,
+// and not the editor: reading any field of a borrowed `Ed` loads every
+// field of it (over a thousand; wolffe-lang/wolf-lang#1021), so a guard
+// inside `jsync_pump` and its siblings would cost that much on every turn
+// even while inline.
+#[allow(w1002)] // `mut` lends the field; a read would copy the editor.
+fn jsync_on(mut reg: text.JournalSet) -> bool { reg.bg.len != 0 }
+
+// Answers are read lazily: the helper's answer pipe wakes the loop unless
+// a journal request is in flight, below half of both bounds, younger than
+// `JSYNC_AGE_MS`, with no workspace write in flight. Then its answer is
+// read at the next turn, whatever causes it (`state_worker_read` looks at
+// the pipe every turn).
+fn jsync_reply_watched(reg: text.JournalSet, writing: bool, now: int) -> bool {
+    if writing || reg.bg.len == 0 || !reg.bg[0].sync.inflight { return true }
+    let (records, bytes) = text.journals_pending(reg)
+    jsync_half(records, bytes) || now - reg.bg[0].sync.sent_at >= JSYNC_AGE_MS
+}
+
+/// Whether the helper's answer pipe wakes the loop this turn: unless a
+/// journal request is in flight, below half of both bounds, younger than
+/// `JSYNC_AGE_MS`, while no workspace write is in flight.
+#[allow(w1002)] // `mut` lends the fields; a read would copy the editor.
+pub fn jsync_watch_reply(mut reg: text.JournalSet, mut queue: StateQueue, now: int) -> bool {
+    jsync_reply_watched(reg, queue.active != 0, now)
+}
+
+// A journal request is in flight (`jsync_inflight`), from the one field.
+#[allow(w1002)] // As `jsync_on`.
+fn jsync_busy(mut reg: text.JournalSet) -> bool { reg.bg.len != 0 && reg.bg[0].sync.inflight }
+
+/// Journal records appended and not yet known to be on the disk, over every file.
+pub fn jsync_pending(ed: Ed) -> int {
+    var n = 0
+    for buf in ed.bufs {
+        if buf.ec.has_jrnl { n += text.journal_pend_records(buf.ec.jrnl) }
+    }
+    n
+}
+
+/// Syncs buffer `b`'s journal made on the input thread at a boundary,
+/// undo step or retry.
+pub fn jsync_inline_syncs(ed: Ed, b: int) -> int {
+    if b < 0 || b >= ed.bufs.len { return 0 }
+    ed.bufs[b].ec.jrnl.syncs
+}

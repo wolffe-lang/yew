@@ -1,0 +1,564 @@
+//! member: false
+//! yew#261: `journal.sync`, yew's own option. With `inline` (the default)
+//! every transaction boundary syncs the crash journal on the input thread,
+//! as before. With `background` the boundary asks the workspace helper to
+//! sync it, at most one request at a time, and no more than 32 records or
+//! 128 KiB of their payload wait unsynced; at that cap an edit is refused
+//! with a notice. At half of either a request goes out at once. Each case runs alone with `YEW_JOURNAL_SYNC_CASE=N`; all
+//! run in order without it. The helper here is the test transport: it
+//! records requests and answers only when a case says so, with the
+//! result the case names. A fake clock (`ed.now_ms`) drives the request
+//! rules (a request rides any turn once the oldest unsynced record is 25 ms
+//! old; the 50 ms timer bounds a pause) and the lazy reading of answers.
+
+use edit
+use text
+use util
+
+const NOTICE: str = "crash journal waiting for disk: edit not applied"
+
+const STAYS: str = "crash journal syncs stay on the input thread"
+
+const SYNC_FAILED: str = "cannot sync crash journal"
+
+const STALL: str = "crash journal waiting for disk"
+
+fn invoke(mut ed: edit.Ed, name: str, arg: str) -> int {
+    let id = edit.cmd_lookup(ed.reg, name)
+    assert(id != 0, name)
+    var cx = edit.cmdctx_new(ed.win, edit.SRC_TEST)
+    cx.count = 1
+    cx.has_sarg = arg.len != 0
+    cx.sarg = arg
+    edit.ed_cmd_invoke(mut ed, id, mut cx)
+}
+
+fn show(mut ed: edit.Ed, path: str) -> int {
+    assert(invoke(mut ed, "ed.file.open", path) == edit.CMD_OK)
+    edit.ed_doc(ed)
+}
+
+// One edit: in L its own transaction (a boundary), in I part of the run.
+fn put(mut ed: edit.Ed, s: str) -> int {
+    invoke(mut ed, "ed.edit.insert.text", s)
+}
+
+fn body(ed: edit.Ed, b: int) -> str {
+    str_from_utf8(text.textbuf_bytes(ed.bufs[b].ec.tb)) else "<invalid>"
+}
+
+fn set_sync(mut ed: edit.Ed, value: str) -> bool {
+    edit.opt_set(mut ed, edit.OPT_SCOPE_DECLARED, "journal.sync", edit.optv_enum(value)).len == 0
+}
+
+fn sync_value(ed: edit.Ed) -> str {
+    let v = edit.opt_get(ed, edit.ed_doc(ed), ed.win, "journal.sync") else { return "<none>" }
+    v.s
+}
+
+fn insert_mode(mut ed: edit.Ed) -> bool {
+    edit.mode_enter(mut ed, edit.MODE_I) == edit.CMD_OK && ed.mode == edit.MODE_I
+}
+
+fn escape(mut ed: edit.Ed) -> bool {
+    invoke(mut ed, "ed.mode.escape", "") == edit.CMD_OK
+}
+
+fn retry(mut ed: edit.Ed) -> int {
+    let parsed = edit.cmd_parse_str(mut ed, "journal-retry")
+    if !edit.cmd_parse_ok(parsed) || parsed.command == 0 { return -1 }
+    var cx = edit.cmdctx_new(ed.win, edit.SRC_CMDLINE)
+    edit.ed_cmd_invoke(mut ed, parsed.command, mut cx)
+}
+
+// Log lines at `level` that contain `sub`.
+fn logged(level: int, sub: str) -> int {
+    let path = env_get("YEW_LOG") else ""
+    let data = fs_read_bytes(path) else { return 0 }
+    let all = str_from_utf8(data) else ""
+    let tag = if level == util.LOG_ERROR then " error: " else " warn: "
+    var n = 0
+    for line in all.lines() {
+        if line.contains(tag) && line.contains(sub) { n += 1 }
+    }
+    n
+}
+
+// The journal's records, read from the file: a 60-byte header around the
+// realpath, then 21 bytes and the payload a record.
+fn records_on_disk(ed: edit.Ed, b: int) -> int {
+    let data = fs_read_bytes(ed.bufs[b].ec.jrnl.path) else { return -1 }
+    if data.len < 16 { return -1 }
+    var at = 60 + text.u64_le_at(data, 8)
+    var n = 0
+    while at + 21 <= data.len {
+        let size = text.u64_le_at(data, at + 9)
+        if size < 0 || at + 21 + size > data.len { return -1 }
+        at += 21 + size
+        n += 1
+    }
+    if at != data.len { return -1 }
+    n
+}
+
+fn release(mut ed: edit.Ed) {
+    for i in 0..ed.bufs.len {
+        if ed.bufs[i].ec.has_jrnl {
+            text.journal_close(mut ed.journals, mut ed.bufs[i].ec.jrnl)
+            ed.bufs[i].ec.has_jrnl = false
+        }
+    }
+}
+
+// The option exists, global, default `inline`; a bad value is refused; with
+// `inline` every boundary syncs on the input thread and nothing is asked
+// of a helper, even with one present.
+fn option_default(mut ed: edit.Ed, b: int) -> bool {
+    if sync_value(ed) != "inline" { return false }
+    let later = edit.opt_set(
+        mut ed,
+        edit.OPT_SCOPE_DECLARED,
+        "journal.sync",
+        edit.optv_enum("later"),
+    )
+    if later.len == 0 { return false }
+    edit.jsync_seam(mut ed)
+    if !set_sync(mut ed, "inline") { return false }
+    for s in ["x", "y", "z"] {
+        if put(mut ed, s) != edit.CMD_OK { return false }
+        edit.jsync_pump(mut ed)
+    }
+    body(ed, b) == "xyzabc" &&
+        edit.jsync_inline_syncs(ed, b) == 3 &&
+        edit.jsync_seam_sent(ed) == 0 &&
+        edit.jsync_pending(ed) == 0
+}
+
+// P2: no boundary syncs on the input thread; one request at a time; later
+// boundaries coalesce into the next request; undo and redo too.
+fn background_defers(mut ed: edit.Ed, b: int) -> bool {
+    edit.jsync_seam(mut ed)
+    if !set_sync(mut ed, "background") || sync_value(ed) != "background" { return false }
+    if put(mut ed, "x") != edit.CMD_OK { return false }
+    edit.jsync_pump(mut ed)
+    if edit.jsync_seam_sent(ed) != 1 || !edit.jsync_inflight(ed) || edit.jsync_pending(ed) != 1 {
+        return false
+    }
+    if put(mut ed, "y") != edit.CMD_OK || put(mut ed, "z") != edit.CMD_OK { return false }
+    edit.jsync_pump(mut ed)
+    if edit.jsync_seam_sent(ed) != 1 || edit.jsync_pending(ed) != 3 { return false }
+    if !edit.jsync_seam_answer(mut ed, edit.JSYNC_OK) { return false }
+    if edit.jsync_pending(ed) != 2 { return false }
+    edit.jsync_pump(mut ed)
+    let (g1, l1) = edit.jsync_seam_request(ed, 0)
+    let (g2, l2) = edit.jsync_seam_request(ed, 1)
+    if edit.jsync_seam_sent(ed) != 2 || g1 != g2 || l2 <= l1 { return false }
+    if !edit.jsync_seam_answer(mut ed, edit.JSYNC_OK) || edit.jsync_pending(ed) != 0 {
+        return false
+    }
+    if invoke(mut ed, "ed.edit.undo", "") != edit.CMD_OK { return false }
+    edit.jsync_pump(mut ed)
+    if !edit.jsync_seam_answer(mut ed, edit.JSYNC_OK) { return false }
+    if invoke(mut ed, "ed.edit.redo", "") != edit.CMD_OK { return false }
+    edit.jsync_pump(mut ed)
+    let answered = edit.jsync_seam_answer(mut ed, edit.JSYNC_OK)
+    answered &&
+        edit.jsync_seam_sent(ed) == 4 &&
+        edit.jsync_pending(ed) == 0 &&
+        edit.jsync_inline_syncs(ed, b) == 0 &&
+        body(ed, b) == "xyzabc" &&
+        records_on_disk(ed, b) == 5
+}
+
+// P2: an answer for a journal that a save already discarded changes nothing;
+// the next journal is a new generation.
+fn discarded_answer(mut ed: edit.Ed, b: int) -> bool {
+    edit.jsync_seam(mut ed)
+    if !set_sync(mut ed, "background") || put(mut ed, "x") != edit.CMD_OK { return false }
+    edit.jsync_pump(mut ed)
+    if !edit.jsync_inflight(ed) { return false }
+    if edit.ed_file_save(mut ed, false) != edit.CMD_OK || ed.bufs[b].ec.has_jrnl { return false }
+    if edit.jsync_pending(ed) != 0 { return false }
+    if !edit.jsync_seam_answer(mut ed, edit.JSYNC_OK) || edit.jsync_pending(ed) != 0 {
+        return false
+    }
+    if put(mut ed, "y") != edit.CMD_OK { return false }
+    edit.jsync_pump(mut ed)
+    let (g1, _) = edit.jsync_seam_request(ed, 0)
+    let (g2, _) = edit.jsync_seam_request(ed, 1)
+    edit.jsync_seam_sent(ed) == 2 &&
+        g2 != g1 &&
+        edit.jsync_pending(ed) == 1 &&
+        edit.jsync_inline_syncs(ed, b) == 0 &&
+        logged(util.LOG_ERROR, SYNC_FAILED) == 0
+}
+
+// The request rule on a fake clock: an open typing run is asked for at any
+// turn once its oldest record is 25 ms old, not before; the loop's timer
+// stays at 50 ms for a pause. The request in flight is then waited on lazily,
+// until its own 50 ms.
+fn age_rule(mut ed: edit.Ed, b: int) -> bool {
+    edit.jsync_seam(mut ed)
+    if !set_sync(mut ed, "background") || !insert_mode(mut ed) { return false }
+    ed.now_ms = 1000
+    if put(mut ed, "x") != edit.CMD_OK { return false }
+    ed.now_ms = 1010
+    if put(mut ed, "y") != edit.CMD_OK { return false }
+    edit.jsync_pump(mut ed)
+    if edit.jsync_seam_sent(ed) != 0 || edit.jsync_deadline(ed, 1010) != 40 { return false }
+    ed.now_ms = 1024
+    edit.jsync_pump(mut ed)
+    if edit.jsync_seam_sent(ed) != 0 || edit.jsync_deadline(ed, 1024) != 26 { return false }
+    ed.now_ms = 1025
+    edit.jsync_pump(mut ed)
+    edit.jsync_seam_sent(ed) == 1 &&
+        edit.jsync_deadline(ed, 1025) == 50 &&
+        edit.jsync_pending(ed) == 2 &&
+        edit.jsync_inline_syncs(ed, b) == 0 &&
+        body(ed, b) == "xyabc"
+}
+
+// P4: the helper never answers; of 40 typed characters exactly 32 reach the
+// buffer and the journal, the rest are refused with the notice and one log
+// line; Escape leaves Insert but not the cap; an answer lets the next edit in.
+fn cap(mut ed: edit.Ed, b: int) -> bool {
+    edit.jsync_seam(mut ed)
+    if !set_sync(mut ed, "background") || !insert_mode(mut ed) { return false }
+    ed.now_ms = 1000
+    if put(mut ed, "a") != edit.CMD_OK { return false }
+    ed.now_ms = 1050
+    edit.jsync_pump(mut ed)
+    if edit.jsync_seam_sent(ed) != 1 { return false }
+    var refused = 0
+    var i = 1
+    while i < 40 {
+        if put(mut ed, "b") != edit.CMD_OK {
+            refused += 1
+            if ed.msg.text != NOTICE { return false }
+        }
+        i += 1
+    }
+    let typed = body(ed, b)
+    if refused != 8 ||
+        typed.len != 35 ||
+        records_on_disk(ed, b) != 32 ||
+        edit.jsync_pending(ed) != 32 {
+        return false
+    }
+    if logged(util.LOG_WARN, STALL) != 1 { return false }
+    if !escape(mut ed) || ed.mode == edit.MODE_I { return false }
+    if put(mut ed, "c") == edit.CMD_OK || ed.msg.text != NOTICE || body(ed, b) != typed {
+        return false
+    }
+    if !edit.jsync_seam_answer(mut ed, edit.JSYNC_OK) || edit.jsync_pending(ed) != 31 {
+        return false
+    }
+    edit.jsync_pump(mut ed)
+    put(mut ed, "c") == edit.CMD_OK &&
+        records_on_disk(ed, b) == 33 &&
+        edit.jsync_inline_syncs(ed, b) == 0 &&
+        logged(util.LOG_WARN, STALL) == 1
+}
+
+// P4: one edit of 128 KiB + 1 takes the inline path: one sync on the input
+// thread and no request.
+fn oversized(mut ed: edit.Ed, b: int) -> bool {
+    edit.jsync_seam(mut ed)
+    if !set_sync(mut ed, "background") { return false }
+    let big = "q".repeat(131073)
+    if put(mut ed, big) != edit.CMD_OK { return false }
+    edit.jsync_pump(mut ed)
+    edit.jsync_inline_syncs(ed, b) == 1 &&
+        edit.jsync_seam_sent(ed) == 0 &&
+        edit.jsync_pending(ed) == 0 &&
+        body(ed, b).len == 131076
+}
+
+// P6: a failed helper sync fails the journal as an inline failure does:
+// one log line, the next edit refused, accepted text kept, retry recovers.
+fn failure(mut ed: edit.Ed, b: int) -> bool {
+    edit.jsync_seam(mut ed)
+    if !set_sync(mut ed, "background") || put(mut ed, "x") != edit.CMD_OK { return false }
+    edit.jsync_pump(mut ed)
+    if !edit.jsync_seam_answer(mut ed, edit.JSYNC_FAILED) { return false }
+    if ed.bufs[b].ec.jrnl.reason != text.JERR_SYNC || logged(util.LOG_ERROR, SYNC_FAILED) != 1 {
+        return false
+    }
+    if put(mut ed, "y") != edit.CMD_ERR_IO || body(ed, b) != "xabc" { return false }
+    if retry(mut ed) != edit.CMD_OK || ed.bufs[b].ec.jrnl.reason != text.JERR_OK { return false }
+    if put(mut ed, "y") != edit.CMD_OK { return false }
+    edit.jsync_pump(mut ed)
+    body(ed, b) == "xyabc" &&
+        edit.jsync_seam_sent(ed) == 2 &&
+        edit.jsync_pending(ed) == 1 &&
+        logged(util.LOG_ERROR, SYNC_FAILED) == 1
+}
+
+// P7: no helper at all: one warning, then every boundary inline, no refusal.
+fn missing_helper(mut ed: edit.Ed, b: int) -> bool {
+    if !set_sync(mut ed, "background") { return false }
+    edit.jsync_pump(mut ed)
+    for s in ["x", "y", "z"] {
+        if put(mut ed, s) != edit.CMD_OK { return false }
+        edit.jsync_pump(mut ed)
+    }
+    body(ed, b) == "xyzabc" &&
+        edit.jsync_inline_syncs(ed, b) == 3 &&
+        edit.jsync_pending(ed) == 0 &&
+        logged(util.LOG_WARN, STAYS) == 1
+}
+
+// P8: back to `inline` with 5 records unsynced and a request in flight that
+// never answers: one inline sync before the set returns, then inline.
+fn switch_inline(mut ed: edit.Ed, b: int) -> bool {
+    edit.jsync_seam(mut ed)
+    if !set_sync(mut ed, "background") || !insert_mode(mut ed) { return false }
+    ed.now_ms = 1000
+    for s in ["a", "b", "c", "d", "e"] {
+        if put(mut ed, s) != edit.CMD_OK { return false }
+    }
+    ed.now_ms = 1050
+    edit.jsync_pump(mut ed)
+    if edit.jsync_seam_sent(ed) != 1 || edit.jsync_pending(ed) != 5 { return false }
+    if edit.jsync_inline_syncs(ed, b) != 0 { return false }
+    if !set_sync(mut ed, "inline") { return false }
+    if edit.jsync_inline_syncs(ed, b) != 1 || edit.jsync_pending(ed) != 0 { return false }
+    if !escape(mut ed) || edit.jsync_inline_syncs(ed, b) != 2 { return false }
+    let _ = edit.jsync_seam_answer(mut ed, edit.JSYNC_OK)
+    edit.jsync_pending(ed) == 0 && edit.jsync_seam_sent(ed) == 1 && body(ed, b) == "abcdeabc"
+}
+
+// A helper that cannot reach the journal on this system: that boundary
+// synced inline, one warning, and every later boundary inline.
+fn refused_helper(mut ed: edit.Ed, b: int) -> bool {
+    edit.jsync_seam(mut ed)
+    if !set_sync(mut ed, "background") || put(mut ed, "x") != edit.CMD_OK { return false }
+    edit.jsync_pump(mut ed)
+    if !edit.jsync_seam_answer(mut ed, edit.JSYNC_REFUSED) { return false }
+    if edit.jsync_inline_syncs(ed, b) != 1 || edit.jsync_pending(ed) != 0 { return false }
+    if put(mut ed, "y") != edit.CMD_OK { return false }
+    edit.jsync_pump(mut ed)
+    edit.jsync_inline_syncs(ed, b) == 2 &&
+        edit.jsync_seam_sent(ed) == 1 &&
+        logged(util.LOG_WARN, STAYS) == 1 &&
+        logged(util.LOG_ERROR, SYNC_FAILED) == 0
+}
+
+// The helper stops with a request in flight: what it held is synced inline
+// once, one warning, then inline.
+fn helper_lost(mut ed: edit.Ed, b: int) -> bool {
+    edit.jsync_seam(mut ed)
+    if !set_sync(mut ed, "background") || !insert_mode(mut ed) { return false }
+    ed.now_ms = 1000
+    for s in ["a", "b", "c"] {
+        if put(mut ed, s) != edit.CMD_OK { return false }
+    }
+    ed.now_ms = 1050
+    edit.jsync_pump(mut ed)
+    if !edit.jsync_inflight(ed) { return false }
+    edit.jsync_seam_lose(mut ed)
+    edit.jsync_pump(mut ed)
+    if edit.jsync_inline_syncs(ed, b) != 1 ||
+        edit.jsync_pending(ed) != 0 ||
+        edit.jsync_inflight(ed) {
+        return false
+    }
+    escape(mut ed) &&
+        edit.jsync_inline_syncs(ed, b) == 2 &&
+        logged(util.LOG_WARN, STAYS) == 1 &&
+        body(ed, b) == "abcabc"
+}
+
+// Half the limit: at 16 records or 64 KiB unsynced, over every file, a
+// request goes out at once, before the 50 ms rule, so that on an idle disk
+// the answer is back before the limit is reached.
+fn half_limit(mut ed: edit.Ed, b: int) -> bool {
+    edit.jsync_seam(mut ed)
+    if !set_sync(mut ed, "background") || !insert_mode(mut ed) { return false }
+    ed.now_ms = 1000
+    var i = 0
+    while i < 15 {
+        if put(mut ed, "h") != edit.CMD_OK { return false }
+        i += 1
+    }
+    edit.jsync_pump(mut ed)
+    if edit.jsync_seam_sent(ed) != 0 || edit.jsync_deadline(ed, 1000) != 50 { return false }
+    if put(mut ed, "h") != edit.CMD_OK || edit.jsync_deadline(ed, 1000) != 0 { return false }
+    edit.jsync_pump(mut ed)
+    if edit.jsync_seam_sent(ed) != 1 || edit.jsync_pending(ed) != 16 { return false }
+    if !edit.jsync_seam_answer(mut ed, edit.JSYNC_OK) || edit.jsync_pending(ed) != 0 {
+        return false
+    }
+    if put(mut ed, "q".repeat(65536)) != edit.CMD_OK { return false }
+    edit.jsync_pump(mut ed)
+    edit.jsync_seam_sent(ed) == 2 &&
+        edit.jsync_pending(ed) == 1 &&
+        edit.jsync_inline_syncs(ed, b) == 0 &&
+        body(ed, b).len == 16 + 65536 + 3
+}
+
+// Answers are read lazily: with a request in flight, below half of either
+// bound and no workspace write in flight, the answer pipe does not wake the
+// loop, and the loop's deadline is the request's own 50 ms; a workspace write
+// in flight, or half of a bound, has the pipe watched again.
+fn lazy_answer(mut ed: edit.Ed, b: int) -> bool {
+    edit.jsync_seam(mut ed)
+    if !set_sync(mut ed, "background") || !insert_mode(mut ed) { return false }
+    ed.now_ms = 1000
+    if put(mut ed, "l") != edit.CMD_OK || !escape(mut ed) { return false }
+    edit.jsync_pump(mut ed)
+    if edit.jsync_seam_sent(ed) != 1 || !edit.jsync_inflight(ed) { return false }
+    if edit.jsync_watch_reply(mut ed.journals, mut ed.state.queue, 1000) ||
+        edit.jsync_deadline(ed, 1000) != 50 {
+        return false
+    }
+    ed.state.queue.active = 7
+    let writing = edit.jsync_watch_reply(mut ed.journals, mut ed.state.queue, 1000)
+    ed.state.queue.active = 0
+    if !writing || edit.jsync_watch_reply(mut ed.journals, mut ed.state.queue, 1010) {
+        return false
+    }
+    if !insert_mode(mut ed) { return false }
+    var i = 0
+    while i < 14 {
+        if put(mut ed, "l") != edit.CMD_OK { return false }
+        i += 1
+    }
+    if edit.jsync_pending(ed) != 15 ||
+        edit.jsync_watch_reply(mut ed.journals, mut ed.state.queue, 1010) {
+        return false
+    }
+    if put(mut ed, "l") != edit.CMD_OK { return false }
+    edit.jsync_pending(ed) == 16 &&
+        edit.jsync_watch_reply(mut ed.journals, mut ed.state.queue, 1010) &&
+        edit.jsync_deadline(ed, 1010) == -1 &&
+        edit.jsync_seam_sent(ed) == 1 &&
+        body(ed, b).len == 16 + 3
+}
+
+// When typing stops with a request in flight and its pipe unwatched, the
+// loop wakes at the request's send time + 50 ms; from then on the pipe is
+// watched and its answer wakes the loop.
+fn idle_pickup(mut ed: edit.Ed, b: int) -> bool {
+    edit.jsync_seam(mut ed)
+    if !set_sync(mut ed, "background") || !insert_mode(mut ed) { return false }
+    ed.now_ms = 1000
+    if put(mut ed, "i") != edit.CMD_OK || !escape(mut ed) { return false }
+    edit.jsync_pump(mut ed)
+    if edit.jsync_seam_sent(ed) != 1 { return false }
+    if edit.jsync_deadline(ed, 1000) != 50 ||
+        edit.jsync_watch_reply(mut ed.journals, mut ed.state.queue, 1000) {
+        return false
+    }
+    if edit.jsync_deadline(ed, 1049) != 1 ||
+        edit.jsync_watch_reply(mut ed.journals, mut ed.state.queue, 1049) {
+        return false
+    }
+    if !edit.jsync_watch_reply(mut ed.journals, mut ed.state.queue, 1050) ||
+        edit.jsync_deadline(ed, 1050) != -1 {
+        return false
+    }
+    ed.now_ms = 1053
+    edit.jsync_seam_answer(mut ed, edit.JSYNC_OK) &&
+        edit.jsync_pending(ed) == 0 &&
+        edit.jsync_deadline(ed, 1053) == -1 &&
+        edit.jsync_watch_reply(mut ed.journals, mut ed.state.queue, 1053) &&
+        edit.jsync_inline_syncs(ed, b) == 0
+}
+
+// A request rides a turn that happens anyway: typing at one key per 12 ms,
+// the key whose turn finds the oldest record 25 ms old sends it, with every
+// record so far, before the 50 ms timer.
+fn piggyback_25(mut ed: edit.Ed, b: int) -> bool {
+    edit.jsync_seam(mut ed)
+    if !set_sync(mut ed, "background") || !insert_mode(mut ed) { return false }
+    var t = 1000
+    while t < 1025 {
+        ed.now_ms = t
+        if put(mut ed, "p") != edit.CMD_OK { return false }
+        edit.jsync_pump(mut ed)
+        if edit.jsync_seam_sent(ed) != 0 { return false }
+        t += 12
+    }
+    if edit.jsync_deadline(ed, 1024) != 26 { return false }
+    ed.now_ms = 1036
+    if put(mut ed, "p") != edit.CMD_OK { return false }
+    edit.jsync_pump(mut ed)
+    let (_, len) = edit.jsync_seam_request(ed, 0)
+    edit.jsync_seam_sent(ed) == 1 &&
+        edit.jsync_pending(ed) == 4 &&
+        len == text.journal_sent_len(ed.bufs[b].ec.jrnl) &&
+        edit.jsync_inline_syncs(ed, b) == 0 &&
+        body(ed, b) == "ppppabc"
+}
+
+fn run(mut ed: edit.Ed, b: int, n: int) -> bool {
+    match n {
+        0 => option_default(mut ed, b),
+        1 => background_defers(mut ed, b),
+        2 => discarded_answer(mut ed, b),
+        3 => age_rule(mut ed, b),
+        4 => cap(mut ed, b),
+        5 => oversized(mut ed, b),
+        6 => failure(mut ed, b),
+        7 => missing_helper(mut ed, b),
+        8 => switch_inline(mut ed, b),
+        9 => refused_helper(mut ed, b),
+        10 => helper_lost(mut ed, b),
+        11 => half_limit(mut ed, b),
+        12 => lazy_answer(mut ed, b),
+        13 => idle_pickup(mut ed, b),
+        _ => piggyback_25(mut ed, b),
+    }
+}
+
+fn one(n: int, name: str) -> bool {
+    let cwd = os_cwd() else ""
+    assert(cwd.len != 0)
+    var suffix = ""
+    for r in os_random(8) { suffix = "{suffix}{r % 10}" }
+    assert(util.mkdirs("target/journal-sync-cases", 448))
+    let root = "{cwd}/target/journal-sync-cases/{suffix}"
+    fs_create_dir_mode(root, 448) else { assert(false) }
+    os_chdir(root) else { assert(false) }
+    env_set("XDG_STATE_HOME", "{root}/state") else { assert(false) }
+    env_set("YEW_LOG", "{root}/log") else { assert(false) }
+    fs_write_bytes("a", "abc".bytes()) else { assert(false) }
+    var ed = edit.ed_new()
+    edit.ed_open_scratch(mut ed)
+    let b = show(mut ed, "a")
+    let ok = run(mut ed, b, n)
+    release(mut ed)
+    os_chdir(cwd) else { assert(false) }
+    fs_remove_dir_all(root) else { assert(false) }
+    if ok { print("journal-sync-{name}: PASS") } else { print("FAIL journal-sync-{name}") }
+    ok
+}
+
+fn main() -> int {
+    let cases = [
+        "option-default",
+        "background-defers",
+        "discarded-answer",
+        "age-rule",
+        "cap",
+        "oversized",
+        "failure",
+        "missing-helper",
+        "switch-inline",
+        "refused-helper",
+        "helper-lost",
+        "half-limit",
+        "lazy-answer",
+        "idle-pickup",
+        "piggyback-25",
+    ]
+    let selection = env_get("YEW_JOURNAL_SYNC_CASE") else ""
+    let chosen = selection.to_int() else -1
+    var failed = false
+    for n in 0..cases.len {
+        if selection.len != 0 && n != chosen { continue }
+        if !one(n, cases[n]) { failed = true }
+    }
+    if failed then 1 else 0
+}

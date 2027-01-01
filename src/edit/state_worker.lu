@@ -11,6 +11,18 @@ const STATE_WIRE_PUMP: int = 65536
 
 const STATE_WRITE_READY: int = 4611686018427387904
 
+// The longest journal path a sync request may name (PATH_MAX).
+const STATE_JOURNAL_PATH_MAX: int = 4096
+
+/// No complete answer from the helper yet.
+pub const STATE_REPLY_NONE: int = 0
+
+/// A workspace write's answer (`YWS1 A`).
+pub const STATE_REPLY_WRITE: int = 1
+
+/// A journal sync's answer (`YWS1 S`, yew#261).
+pub const STATE_REPLY_JOURNAL: int = 2
+
 struct StateWorker {
     enabled: bool,
     slot: int,
@@ -52,6 +64,29 @@ fn sw_write_reply(gen: int, result: int) -> bool {
     true
 }
 
+// yew#261: `YWS1 J GEN LEN DEV INO N`, then N bytes of the journal's path.
+// The helper syncs that journal (`text.journal_helper_sync`) and answers
+// `YWS1 S GEN LEN RESULT`; it keeps no descriptor between requests.
+fn sw_journal(words: List[str]) -> int {
+    let gen = words[2].to_int() else 0
+    let len = words[3].to_int() else -1
+    let n = words[6].to_int() else 0
+    if gen <= 0 || len < 0 || n <= 0 || n > STATE_JOURNAL_PATH_MAX { return 2 }
+    var name = List[byte]()
+    while name.len < n {
+        let part = fs_read_chunk(0, n - name.len) else |e| match e {
+            eof => { return 0 },
+            io => { return 2 },
+        }
+        if part.len == 0 { return 0 }
+        for b in part { (mut name).push(b) }
+    }
+    let path = str_from_utf8(name) else { return 2 }
+    let result = text.journal_helper_sync(path, words[4], words[5], len)
+    fs_write_chunk(1, "YWS1 S {gen} {len} {result}\n".bytes()) else { return 0 }
+    1
+}
+
 fn sw_line() -> (int, str) {
     var b = List[byte]()
     while b.len < STATE_WIRE_LINE {
@@ -83,6 +118,11 @@ pub fn state_worker_main(path: str) -> int {
         if kind == 0 { return 0 }
         if kind != 1 { return 2 }
         let words = line.split(" ")
+        if words.len == 7 && words[0] == "YWS1" && words[1] == "J" {
+            let served = sw_journal(words)
+            if served != 1 { return served }
+            continue
+        }
         if words.len != 4 || words[0] != "YWS1" || words[1] != "W" { return 2 }
         let gen = words[2].to_int() else 0
         let len = words[3].to_int() else 0
@@ -161,6 +201,22 @@ fn state_worker_spawn(mut w: StateWorker, path: str, lease: int) -> bool {
     true
 }
 
+// A journal sync request (yew#261): one short line and the journal's path,
+// sent as one write.
+fn state_worker_send_journal(
+    mut w: StateWorker,
+    gen: int,
+    len: int,
+    dev: int,
+    ino: int,
+    path: str,
+) {
+    assert(w.ready && w.header.len == 0 && w.payload.len == 0, "workspace writer busy")
+    assert(path.len > 0 && path.len <= STATE_JOURNAL_PATH_MAX, "journal path exceeds bound")
+    w.payload = copy "YWS1 J {gen} {len} {dev} {ino} {path.len}\n{path}".bytes()
+    w.at = 0
+}
+
 fn state_worker_send(mut w: StateWorker, gen: int, take body: List[byte]) {
     assert(w.ready && w.header.len == 0 && w.payload.len == 0, "workspace writer busy")
     assert(body.len > 0 && body.len <= STATE_WIRE_MAX, "workspace writer frame exceeds bound")
@@ -194,41 +250,52 @@ fn state_worker_write(mut w: StateWorker) {
     }
 }
 
-// Answers (received, generation, result). Only the helper can write this
+// Answers (kind, generation, length, result): `STATE_REPLY_WRITE` (length
+// 0) or yew#261's `STATE_REPLY_JOURNAL`. Only the helper can write this
 // pipe. Drain a complete bounded reply before acting on a later EOF.
-fn state_worker_read(mut w: StateWorker) -> (bool, int, int) {
-    if w.from_child < 0 { return (false, 0, 0) }
+fn state_worker_read(mut w: StateWorker) -> (int, int, int, int) {
+    if w.from_child < 0 { return (STATE_REPLY_NONE, 0, 0, 0) }
     let (ready, _) = os_signal_wait_fds([w.from_child], signal.urgent(), 0) else (-1, 0)
-    if ready != 0 { return (false, 0, 0) }
+    if ready != 0 { return (STATE_REPLY_NONE, 0, 0, 0) }
     let got = fs_read_chunk(w.from_child, STATE_WIRE_LINE - w.in_line.len) else {
         w.lost = true
-        return (false, 0, 0)
+        return (STATE_REPLY_NONE, 0, 0, 0)
     }
-    if got.len == 0 { w.lost = true; return (false, 0, 0) }
+    if got.len == 0 { w.lost = true; return (STATE_REPLY_NONE, 0, 0, 0) }
     for b in got { (mut w.in_line).push(b) }
     let last = w.in_line.len - 1
     if w.in_line[last] != 10 as byte {
         if w.in_line.len >= STATE_WIRE_LINE { w.lost = true }
-        return (false, 0, 0)
+        return (STATE_REPLY_NONE, 0, 0, 0)
     }
     let line = str_from_utf8(w.in_line[0..last]) else ""
     w.in_line = List[byte]()
     let fields = line.split(" ")
+    if fields.len == 5 && fields[0] == "YWS1" && fields[1] == "S" {
+        let gen = fields[2].to_int() else -1
+        let len = fields[3].to_int() else -1
+        let result = fields[4].to_int() else -1
+        if gen <= 0 || len < 0 || result < 0 || result > 2 {
+            w.lost = true
+            return (STATE_REPLY_NONE, 0, 0, 0)
+        }
+        return (STATE_REPLY_JOURNAL, gen, len, result)
+    }
     if fields.len != 4 || fields[0] != "YWS1" || fields[1] != "A" {
         w.lost = true
-        return (false, 0, 0)
+        return (STATE_REPLY_NONE, 0, 0, 0)
     }
     let gen = fields[2].to_int() else -1
     let result = fields[3].to_int() else -1
     if gen < 0 || result < 0 || result > 2 {
         w.lost = true
-        return (false, 0, 0)
+        return (STATE_REPLY_NONE, 0, 0, 0)
     }
-    (true, gen, result)
+    (STATE_REPLY_WRITE, gen, 0, result)
 }
 
-fn state_worker_watch(w: StateWorker, mut fds: List[int]) {
-    if w.from_child >= 0 { (mut fds).push(w.from_child) }
+fn state_worker_watch(w: StateWorker, answers: bool, mut fds: List[int]) {
+    if w.from_child >= 0 && answers { (mut fds).push(w.from_child) }
     if w.to_child >= 0 && w.payload.len != 0 {
         (mut fds).push(w.to_child + STATE_WRITE_READY)
     }

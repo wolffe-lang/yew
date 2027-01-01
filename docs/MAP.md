@@ -542,6 +542,45 @@ mode differ, in `tools/goldens-exit-divergences.txt`.
   own write order and its kill points are C's. Rows:
   `src/edit_ws_state_prev_test.lu`.
 
+- **`journal.sync`: the crash journal's boundary syncs in the background**
+  (yew#261, `src/edit/journal_sync.lu`, `src/text/journal_defer.lu`,
+  `src/edit/state_worker.lu`). A global enum option, `inline` (the
+  default, C's sync at every boundary, `journal.c:792-806`) or
+  `background`. C has no such option: its row is the option table's last,
+  after C's, and the last `:set` completion row. With `background` the
+  editor still appends every record before the edit is drawn; a boundary
+  (`finish_record` outside a transaction, and every outermost close, undo
+  and redo) only marks its records as due, and the workspace helper, the
+  one detached helper that already writes the workspace state, is asked to
+  sync the journal: one request at a time (`YWS1 J` with the journal's
+  generation, length, device, inode and path; answered `YWS1 S`), sent at
+  a boundary, at any loop turn once the oldest unsynced record is 25 ms
+  old (the loop's timer wakes it at 50 ms), or as soon as the unsynced
+  records reach half the cap below (16 records or 64 KiB, over every
+  file), so that a healthy disk answers before the cap. Answers are read
+  lazily: the answer pipe wakes the loop only while a workspace write is
+  in flight, while the unsynced records are at half the cap, or once the
+  request in flight is 50 ms old (the loop's deadline until then);
+  otherwise the next turn reads it, whatever causes it. Quit reads an
+  answer already in the pipe before the journals close. The
+  helper opens the journal read-only, checks its device, inode and length,
+  syncs and closes it; it never reads a record and holds no descriptor
+  between requests. At most 32 records and 128 KiB of their payload, over
+  every file, wait unsynced. At that cap a document edit waits at most 50
+  ms for the helper and is then refused with "crash journal waiting for
+  disk: edit not applied", with one log line a stall; a record past either
+  bound within one command syncs its journal on the input thread, after
+  the helper's answer. A failed helper sync fails the journal as a failed
+  inline sync does. With no helper (a clean session, a reader of another
+  session's workspace, a helper that stopped or cannot sync a read-only
+  handle) every boundary syncs inline after one log line. Turning the
+  option back to `inline`, and closing a journal, sync what is pending
+  first. Rows: `src/edit_journal_sync_test.lu` (a test transport for the
+  helper and a fake clock), `tests/journal/sync.py` with its fsync gate
+  `tests/journal/sync_gate.c`; `tests/journal/crash.py` kills the editor
+  and the helper at each point of a background sync and reads what is on
+  disk, both as it lies and cut back to the last synced size.
+
 - **The first Esc under the file-tree drawer keeps the restore prompt**
   (`src/edit/input.lu`). A directory launch restores its tabs, which can
   raise the restore prompt for a journaled file, and then opens F mode's

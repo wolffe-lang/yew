@@ -237,6 +237,29 @@ on a filesystem that supports `flock`. Older versions and C yew do not
 share this lock. If locks are unavailable, yew logs a warning once and
 continues with the existing recovery checks. Avoid concurrent edits there.
 
+By default yew syncs the journal to the disk each time it closes an undo
+step, such as at Enter, Escape or a motion, and a slow disk can hold the
+editor there. `:set journal.sync background` hands those syncs to the
+workspace's helper process instead. Yew still writes every edit to the
+journal before showing it, so a crash of yew alone loses nothing. A power
+loss or system crash can lose the edits the helper has not synced yet: at
+most the last 32, and at most 128 KiB of their text, across all open
+files. With a healthy disk that is about the last fraction of a second of
+typing. If the disk falls that far behind, yew refuses the next edit and
+shows "crash journal waiting for disk: edit not applied" until the helper
+catches up; Escape hides the notice, but edits stay refused until then. A
+single edit larger than 128 KiB is synced at once, as by default. Without
+a helper, for example with `--clean`, yew logs this once and syncs as by
+default. To keep the setting, add `set({ "journal.sync": "background" })`
+to your `init.fl`. The option is yew's own; C yew does not have it.
+
+Syncing in the background costs some work while you type. In a release
+build, which is what yew ships, keys appear as fast as by default and
+the editor uses about 5 to 9% more CPU per key for the helper's requests
+and answers. In a development build (`wolf build`), keys take about 6%
+longer to appear at typing pace and about 13% longer when typing as fast
+as the screen keeps up, with 8 to 15% more CPU per key.
+
 ## Runtime and completion
 
 `YEW_RUNTIME_DIR` explicitly selects a runtime directory. Otherwise the
