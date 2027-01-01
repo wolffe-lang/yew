@@ -577,7 +577,9 @@ mode differ, in `tools/goldens-exit-divergences.txt`.
   option back to `inline`, and closing a journal, sync what is pending
   first. Rows: `src/edit_journal_sync_test.lu` (a test transport for the
   helper and a fake clock), `tests/journal/sync.py` with its fsync gate
-  `tests/journal/sync_gate.c`.
+  `tests/journal/sync_gate.c`; `tests/journal/crash.py` kills the editor
+  and the helper at each point of a background sync and reads what is on
+  disk, both as it lies and cut back to the last synced size.
 
 - **The first Esc under the file-tree drawer keeps the restore prompt**
   (`src/edit/input.lu`). A directory launch restores its tabs, which can
