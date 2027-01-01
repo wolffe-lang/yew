@@ -334,7 +334,8 @@ class Ctx:
                     YEW_LOG=str(root / 'yew.log'), YEW_CLIPBOARD='none', YEW_OSC52='off',
                     LD_PRELOAD=self.shim, YEW_JSYNC_EVENTS=str(root / 'events'),
                     YEW_JSYNC_ARM=str(root / 'arm'), YEW_JSYNC_HELD=str(root / 'held'),
-                    YEW_JSYNC_RELEASE=str(root / 'release'), YEW_JSYNC_FAIL=str(root / 'fail'))
+                    YEW_JSYNC_RELEASE=str(root / 'release'), YEW_JSYNC_FAIL=str(root / 'fail'),
+                    YEW_JSYNC_DURABLE=str(root / 'durable'))
 
     def fixture(self, name):
         root = self.out / name

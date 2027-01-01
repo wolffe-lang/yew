@@ -8,7 +8,14 @@
  * While the file YEW_JSYNC_ARM exists, a journal fsync of the role it names
  * (its first line: editor, helper or any) waits for YEW_JSYNC_RELEASE, at
  * most 30 s, writing YEW_JSYNC_HELD first. While YEW_JSYNC_FAIL exists, a
- * journal fsync by the helper answers EIO without syncing. */
+ * journal fsync by the helper answers EIO without syncing.
+ * A role of ROLE-after (editor-after, helper-after) holds the same way once
+ * the real fsync has returned, before the caller learns it did.
+ *
+ * Every successful fsync of any file is also recorded to YEW_JSYNC_DURABLE as
+ *   SIZE<tab>TARGET
+ * with the size the file had when the sync began: what a power loss after it
+ * is sure to keep. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
@@ -16,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -55,18 +63,21 @@ static void event(const char *what, const char *role, const char *kind, const ch
     close(log);
 }
 
-static int armed_for(const char *role)
+static int armed_for(const char *role, const char *suffix)
 {
     const char *arm = getenv("YEW_JSYNC_ARM");
     if (!arm) return 0;
     char want[16] = {0};
+    char full[16];
+    snprintf(full, sizeof(full), "%s%s", role, suffix);
     int fd = open(arm, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return 0;
     ssize_t n = read(fd, want, sizeof(want) - 1);
     close(fd);
     if (n <= 0) return 0;
     want[strcspn(want, "\n")] = '\0';
-    return strcmp(want, "any") == 0 || strcmp(want, role) == 0;
+    if (suffix[0] == '\0' && strcmp(want, "any") == 0) return 1;
+    return strcmp(want, full) == 0;
 }
 
 static void hold(const char *role, const char *target)
@@ -89,6 +100,16 @@ static void hold(const char *role, const char *target)
     }
 }
 
+static void durable(long long size, const char *target)
+{
+    const char *path = getenv("YEW_JSYNC_DURABLE");
+    if (!path || size < 0) return;
+    int log = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+    if (log < 0) _exit(86);
+    dprintf(log, "%lld\t%s\n", size, target);
+    close(log);
+}
+
 int fsync(int fd)
 {
     int (*real_sync)(int) = dlsym(RTLD_NEXT, "fsync");
@@ -99,10 +120,17 @@ int fsync(int fd)
     ssize_t n = readlink(link, target, sizeof(target) - 1);
     if (!state || n <= 0) return real_sync(fd);
     target[n] = '\0';
+    struct stat st;
+    long long size = fstat(fd, &st) == 0 ? (long long)st.st_size : -1;
     snprintf(dir, sizeof(dir), "%s/yew/journal", state);
     size_t d = strlen(dir);
-    if (strncmp(target, dir, d) != 0 || (target[d] != '\0' && target[d] != '/'))
-        return real_sync(fd);
+    if (strncmp(target, dir, d) != 0 || (target[d] != '\0' && target[d] != '/')) {
+        int other = real_sync(fd);
+        int kept = errno;
+        if (other == 0) durable(size, target);
+        errno = kept;
+        return other;
+    }
     size_t t = strlen(target);
     const char *kind = target[d] == '\0' ? "dir"
         : (t > 5 && strcmp(target + t - 5, ".yewj") == 0) ? "journal"
@@ -110,7 +138,7 @@ int fsync(int fd)
     const char *role = role_of_self();
     event("begin", role, kind, target);
     int journal = strcmp(kind, "journal") == 0;
-    if (journal && armed_for(role)) hold(role, target);
+    if (journal && armed_for(role, "")) hold(role, target);
     const char *fail = getenv("YEW_JSYNC_FAIL");
     if (journal && fail && strcmp(role, "helper") == 0 && access(fail, F_OK) == 0) {
         event("end", role, "failed", target);
@@ -119,6 +147,8 @@ int fsync(int fd)
     }
     int rc = real_sync(fd);
     int saved = errno;
+    if (rc == 0) durable(size, target);
+    if (journal && rc == 0 && armed_for(role, "-after")) hold(role, target);
     event("end", role, kind, target);
     errno = saved;
     return rc;
